@@ -43,7 +43,7 @@ export default function QAReadinessCard({
         <div className="flex items-center gap-3">
           <div className="flex items-center gap-2">
             <span className="text-xs font-black uppercase tracking-wider text-slate-400">
-              Readiness:
+              Preparation Score:
             </span>
             <span className="text-sm font-extrabold text-slate-900">
               {readiness.readinessLevel}

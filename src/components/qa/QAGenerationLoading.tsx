@@ -14,7 +14,7 @@ const LOADING_STEPS = [
   { text: "Checking your submitted resume & career achievements", icon: FileText },
   { text: "Matching your strongest real evidence to the role", icon: ShieldCheck },
   { text: "Identifying the questions interviewers are most likely to ask", icon: Bot },
-  { text: "Verifying talking points with Truth Lock for consistency", icon: Sparkles },
+  { text: "Checking talking points against your real experience", icon: Sparkles },
 ];
 
 export default function QAGenerationLoading({

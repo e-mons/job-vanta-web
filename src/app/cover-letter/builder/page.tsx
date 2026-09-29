@@ -27,6 +27,7 @@ function CoverLetterBuilderContent() {
   
   const [isGenerating, setIsGenerating] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const [isPolishing, setIsPolishing] = useState(false);
   
   const { isPremium, fetchSubscription } = useSubscriptionStore();
   const [isUpgradeModalOpen, setIsUpgradeModalOpen] = useState(false);
@@ -132,6 +133,35 @@ function CoverLetterBuilderContent() {
     }
   };
 
+  const handlePolishLetter = async () => {
+    if (!content.trim()) {
+      toast.info("Please enter or generate your cover letter text first!");
+      return;
+    }
+    setIsPolishing(true);
+    const toastId = toast.loading("✨ Polishing your cover letter with professional phrasing...");
+    try {
+      const response = await fetch('/api/resume/improve', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text: content,
+          section: 'cover letter'
+        }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || 'Failed to polish');
+      if (result.improvedText) {
+        setContent(result.improvedText);
+        toast.success("✨ Your cover letter has been polished!", { id: toastId });
+      }
+    } catch (e: any) {
+      toast.error(e.message || "Polish failed", { id: toastId });
+    } finally {
+      setIsPolishing(false);
+    }
+  };
+
   const handleSave = async () => {
     setIsSaving(true);
     try {
@@ -218,6 +248,15 @@ function CoverLetterBuilderContent() {
         </div>
 
         <div className="flex items-center gap-3">
+          <button 
+            onClick={handlePolishLetter}
+            disabled={isPolishing || !content.trim()}
+            className="px-5 py-3 rounded-2xl bg-gradient-to-r from-indigo-600 via-purple-600 to-blue-600 hover:from-indigo-700 hover:to-blue-700 text-white font-extrabold text-sm shadow-md shadow-purple-600/20 transition-all flex items-center gap-2 active:scale-95 disabled:opacity-50"
+            title="Polish entire cover letter with professional tone and action verbs"
+          >
+            <Sparkles className="w-4 h-4 text-amber-300" />
+            {isPolishing ? "Polishing..." : "✨ Polish with AI"}
+          </button>
           <button 
             onClick={handleSave}
             disabled={isSaving}
@@ -335,6 +374,24 @@ function CoverLetterBuilderContent() {
         <main className="flex-1 bg-slate-100 overflow-y-auto p-8 flex justify-center print:bg-white print:p-0">
           <div className="w-full max-w-[800px] min-h-[1056px] bg-white shadow-2xl rounded-sm print:shadow-none print:w-full print:max-w-none">
             <div className="p-12 md:p-16 h-full flex flex-col">
+              {/* Document Header Toolbar */}
+              <div className="flex items-center justify-between pb-6 mb-6 border-b border-slate-100 print:hidden">
+                <div className="flex items-center gap-2">
+                  <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
+                  <span className="text-xs font-black text-slate-400 uppercase tracking-widest">Live Letter Mirror</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={handlePolishLetter}
+                  disabled={isPolishing || !content.trim()}
+                  className="px-4 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-600 font-bold text-xs flex items-center gap-1.5 transition-all disabled:opacity-40 active:scale-95 shadow-sm"
+                  title="AI Polish entire letter with strong action verbs"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-indigo-500" />
+                  <span>{isPolishing ? 'Polishing...' : '✨ Polish Letter'}</span>
+                </button>
+              </div>
+
               {/* Editable textarea - visible on screen, hidden in print */}
               <textarea
                 value={content}

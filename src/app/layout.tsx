@@ -80,7 +80,7 @@ export default function RootLayout({
     "description": "Enterprise-grade AI-powered career platform providing ATS keyword scanning, resume builder, AI career coach chat, and direct job matching.",
     "offers": {
       "@type": "Offer",
-      "price": "9.99",
+      "price": "0",
       "priceCurrency": "USD",
       "category": "Subscription"
     },

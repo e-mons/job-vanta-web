@@ -619,26 +619,9 @@ function formatDbJobToStoreJob(dbJob: any) {
 }
 
 /**
- * Helper to get user subscription tier limit
+ * Helper to get user search visibility limit.
+ * All verified opportunities are open for discovery across all tiers.
  */
-async function getUserPlanLimit(supabase: any, userId: string): Promise<number> {
-  try {
-    const { data: sub } = await supabase
-      .from("subscriptions")
-      .select("plan_id, status")
-      .eq("user_id", userId)
-      .single();
-
-    if (sub && (sub.status === "active" || sub.status === "trialing")) {
-      if (sub.plan_id === "unlimited" || sub.plan_id === "enterprise" || sub.plan_id === "pdt_0NewgKeXYMkBEofXpxy9Z") {
-        return Infinity;
-      }
-      if (sub.plan_id === "pro" || sub.plan_id === "pdt_0Newfu26VwAPCKJBoT8z5") {
-        return 45;
-      }
-    }
-  } catch (err) {
-    console.warn("[JobSearch] Error checking user plan:", err);
-  }
-  return 25; // Free plan limit: generous 25 jobs
+async function getUserPlanLimit(_supabase: any, _userId: string): Promise<number> {
+  return Infinity;
 }

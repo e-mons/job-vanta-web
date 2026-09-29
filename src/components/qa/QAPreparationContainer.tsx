@@ -46,15 +46,16 @@ export default function QAPreparationContainer({ applicationId }: QAPreparationC
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   // Subscription check
-  const { getPlanTier, fetchSubscription, isLoading: isSubLoading, status: subStatus } = useSubscriptionStore();
+  const { getPlanTier, fetchSubscription, fetchUsage, usage, isLoading: isSubLoading, status: subStatus } = useSubscriptionStore();
   const [isUpgradeModalOpen, setIsUpgradeModalOpen] = useState(false);
 
-  // Ensure subscription is fetched on mount
+  // Ensure subscription and usage are fetched on mount
   useEffect(() => {
     if (subStatus === "none") {
       fetchSubscription().catch(() => {});
     }
-  }, [subStatus, fetchSubscription]);
+    fetchUsage().catch(() => {});
+  }, [subStatus, fetchSubscription, fetchUsage]);
 
   // Core domain data
   const [workspace, setWorkspace] = useState<QAWorkspace | null>(null);
@@ -413,31 +414,35 @@ export default function QAPreparationContainer({ applicationId }: QAPreparationC
     );
   }
 
-  // Free Tier Plan Lock Screen (only when subscription state has fully loaded)
-  if (!isSubLoading && subStatus !== "none" && getPlanTier() === "free") {
+  // Free Tier Plan Lock Screen (only lock if user is on Free tier, has no workspace for this app, and already exhausted their 1 free trial)
+  const isFreeTier = !isSubLoading && subStatus !== "none" && getPlanTier() === "free";
+  const hasExistingWorkspace = Boolean(workspace && workspace.status !== "not_prepared");
+  const hasExhaustedFreeTrial = isFreeTier && !hasExistingWorkspace && (usage?.usage?.freeInterviewSessionsRemaining === 0);
+
+  if (isFreeTier && hasExhaustedFreeTrial) {
     return (
       <div className="max-w-3xl mx-auto py-10 px-4 space-y-6">
         <div className="p-8 sm:p-10 rounded-3xl bg-gradient-to-br from-slate-950 via-slate-900 to-blue-950 text-white shadow-xl border border-slate-800 text-center space-y-6">
           <div className="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-blue-500/20 text-blue-400 border border-blue-500/30 text-xs font-black uppercase tracking-wider">
             <Sparkles className="w-3.5 h-3.5" />
-            <span>Pro & Unlimited Feature</span>
+            <span>Job Hunter Pro Feature</span>
           </div>
 
           <h1 className="text-2xl sm:text-4xl font-black tracking-tight leading-tight">
-            Unlock <span className="text-transparent bg-clip-text bg-gradient-to-r from-blue-400 to-cyan-300">Prepare Me</span> Intelligence
+            Unlock Your <span className="text-transparent bg-clip-text bg-gradient-to-r from-blue-400 to-cyan-300">Interview Coach</span>
           </h1>
 
           <p className="text-slate-300 text-sm leading-relaxed max-w-xl mx-auto">
-            Role-specific interview preparation is available on the <strong className="text-white">Pro</strong> and <strong className="text-white">Unlimited</strong> plans. Practice predicted questions, examine Truth Lock talking points, and rehearse with audio feedback.
+            You have used your 1 Free Interview Practice Session included with the Starter plan ($0). Upgrade to <strong className="text-white">Job Hunter Pro ($19/mo)</strong> or <strong className="text-white">Career Accelerator ($49/mo)</strong> to practice likely questions, examine verified talking points, and rehearse with audio coaching across all applications.
           </p>
 
           <div className="pt-2 flex flex-col sm:flex-row items-center justify-center gap-3">
             <button
               onClick={() => setIsUpgradeModalOpen(true)}
-              className="w-full sm:w-auto px-7 py-3.5 rounded-2xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white font-black text-xs shadow-lg shadow-blue-600/25 transition-all active:scale-95 flex items-center justify-center gap-2"
+              className="w-full sm:w-auto px-7 py-3.5 rounded-2xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white font-black text-xs shadow-lg shadow-blue-600/25 transition-all active:scale-95 flex items-center justify-center gap-2 cursor-pointer"
             >
               <Zap className="w-4 h-4" />
-              <span>Upgrade to Pro ($29/mo)</span>
+              <span>Upgrade to Job Hunter Pro ($19/mo)</span>
             </button>
 
             <Link
@@ -454,7 +459,7 @@ export default function QAPreparationContainer({ applicationId }: QAPreparationC
           onClose={() => setIsUpgradeModalOpen(false)}
           targetTier="pro"
           featureContext="prepare_me"
-          reason="The Prepare Me feature (Job-Specific AI Questions & Answers) is available exclusively on Pro and Unlimited plans. Upgrade to Pro Plan to continue."
+          reason="The Prepare Me feature (Job-Specific AI Questions & Answers) is available on Job Hunter Pro ($19/mo) and Career Accelerator ($49/mo) plans. Upgrade to continue."
         />
       </div>
     );
@@ -538,6 +543,27 @@ export default function QAPreparationContainer({ applicationId }: QAPreparationC
 
   return (
     <div className="max-w-4xl mx-auto space-y-5 pb-16">
+      {/* Free Interview Prep Trial Active Banner */}
+      {isFreeTier && (
+        <div className="p-4 rounded-2xl bg-gradient-to-r from-blue-900/40 via-indigo-900/40 to-slate-900/40 border border-blue-500/30 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-xl bg-blue-500/20 text-blue-400 border border-blue-500/30 flex items-center justify-center shrink-0">
+              <Sparkles className="w-4 h-4" />
+            </div>
+            <div>
+              <p className="text-xs font-black text-white">Free Interview Prep Trial Active</p>
+              <p className="text-[11px] text-slate-300">1 Full Practice Session included with Starter ($0). Upgrade to Job Hunter Pro ($19/mo) for unlimited prep on all applications.</p>
+            </div>
+          </div>
+          <button
+            onClick={() => setIsUpgradeModalOpen(true)}
+            className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-black text-xs shrink-0 transition-all shadow-md shadow-blue-600/20 cursor-pointer"
+          >
+            Upgrade ($19/mo)
+          </button>
+        </div>
+      )}
+
       {/* 1. Distraction-Free Header with Consolidated Toolkit Dropdown */}
       <QAPreparationHero
         jobTitle={applicationMeta.title}

@@ -88,7 +88,7 @@ export default function QAPreparationHero({
             className="inline-flex items-center gap-2 px-3.5 py-1.5 bg-slate-50 hover:bg-slate-100 text-slate-700 rounded-xl text-xs font-bold border border-slate-200 transition-colors shadow-xs"
           >
             <SlidersHorizontal className="w-3.5 h-3.5 text-slate-500" />
-            <span>Interview Toolkit</span>
+            <span>Helpful Tools</span>
             <ChevronDown className={`w-3.5 h-3.5 text-slate-400 transition-transform ${isMenuOpen ? "rotate-180" : ""}`} />
           </button>
 
@@ -123,8 +123,8 @@ export default function QAPreparationHero({
                 >
                   <Heart className="w-4 h-4 text-teal-600 shrink-0" />
                   <div>
-                    <div className="font-bold">Calming Nervous Mode</div>
-                    <div className="text-[11px] text-slate-400 font-normal">3 grounding truths to eliminate anxiety</div>
+                    <div className="font-bold">Calm & Confident Mode</div>
+                    <div className="text-[11px] text-slate-400 font-normal">3 grounding truths to boost confidence</div>
                   </div>
                 </button>
               )}
@@ -155,8 +155,8 @@ export default function QAPreparationHero({
                 >
                   <BookOpen className="w-4 h-4 text-indigo-600 shrink-0" />
                   <div>
-                    <div className="font-bold">Career Story Bank</div>
-                    <div className="text-[11px] text-slate-400 font-normal">Reusable STAR achievements</div>
+                    <div className="font-bold">My Experience Stories</div>
+                    <div className="text-[11px] text-slate-400 font-normal">Your real work stories ready to use</div>
                   </div>
                 </button>
               )}
@@ -172,8 +172,8 @@ export default function QAPreparationHero({
                 >
                   <MessageSquare className="w-4 h-4 text-blue-600 shrink-0" />
                   <div>
-                    <div className="font-bold">Log Asked Questions</div>
-                    <div className="text-[11px] text-slate-400 font-normal">Record questions you were asked</div>
+                    <div className="font-bold">Remember Asked Questions</div>
+                    <div className="text-[11px] text-slate-400 font-normal">Save questions from your real interview</div>
                   </div>
                 </button>
               )}

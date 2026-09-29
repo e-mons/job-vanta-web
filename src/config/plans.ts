@@ -21,15 +21,16 @@ export interface Plan {
 export const PLANS: Plan[] = [
   {
     id: 'free',
-    name: 'Free',
+    name: 'Starter',
     price: '0',
     priceId: null,
-    description: 'Essential tools to kickstart your career search',
+    description: 'Build your resume and test 1-tap automated applications',
     features: [
-      '1 Resume / CV max',
-      '2 AI Job Applies / day',
-      'No Prepare Me (AI Q&A) access',
-      '25+ Verified Job Search Results',
+      '1 Master Resume & all templates',
+      '3 Free AI 1-Tap Auto-Applies (Trial)',
+      'Unlimited verified job searches',
+      '1 AI Interview Prep session (Trial)',
+      'AI Profile Match scoring on all roles',
       'Basic Email Support'
     ],
     cta: 'Get Started Free',
@@ -39,38 +40,40 @@ export const PLANS: Plan[] = [
   },
   {
     id: 'pro',
-    name: 'Pro',
-    price: '29',
+    name: 'Job Hunter Pro',
+    price: '19',
     priceId: 'pdt_0Newfu26VwAPCKJBoT8z5',
-    description: 'Most popular for active job seekers landing roles fast',
+    description: 'Most popular for active job seekers landing offers fast',
     features: [
-      '5 Resumes / CVs max',
-      '25 AI Job Applies / day',
-      'Prepare Me: Job-Specific AI Q&A Unlocked',
-      'Risk Radar & Factual Truth Lock',
-      '45+ Verified Job Search Results',
-      'Priority Email & Chat Support'
+      'Up to 5 Tailored Resumes & CVs',
+      '15 AI 1-Tap Auto-Applies / day (~450/mo)',
+      'Full Interview Prep: Role-Specific Q&A',
+      'Question Risk Radar & Application Memory',
+      'ATS Keyword Matcher & Bullet Optimizer',
+      'Unlimited verified job searches',
+      'Priority Support'
     ],
-    cta: 'Get Started Pro',
+    cta: 'Start Pro - $19/mo',
     href: '/signup?plan=pro',
     highlighted: true,
     iconName: 'Zap'
   },
   {
     id: 'unlimited',
-    name: 'Unlimited',
-    price: '99',
+    name: 'Career Accelerator',
+    price: '49',
     priceId: 'pdt_0NewgKeXYMkBEofXpxy9Z',
-    description: 'Complete career acceleration with zero restrictions',
+    description: 'Maximum automation, high-volume applies, and voice coaching',
     features: [
-      'Unlimited Resumes / CVs',
-      'Unlimited AI Job Applies / day',
-      'Prepare Me: Job-Specific AI Q&A Unlocked',
-      'Voice Practice & STAR Delivery Scoring',
-      'Unlimited Job Searches & Results',
-      '24/7 Priority Support & Career Mentorship'
+      'Unlimited Resumes & Role Tailoring',
+      '50 AI 1-Tap Auto-Applies / day (~1,500/mo fair-use)',
+      'AI Voice Interview Simulator & Speech Feedback',
+      '5-Minute Pre-Interview Refresh & Nervous Mode',
+      'Career Story Bank & STAR Tracking',
+      'Unlimited verified job searches',
+      '24/7 Priority Support'
     ],
-    cta: 'Go Unlimited',
+    cta: 'Go Accelerator - $49/mo',
     href: '/signup?plan=unlimited',
     highlighted: false,
     iconName: 'Crown'

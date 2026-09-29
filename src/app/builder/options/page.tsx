@@ -5,7 +5,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { motion, AnimatePresence } from 'framer-motion';
 import StartMethodCard from '@/components/builder/StartMethodCard';
 import Link from 'next/link';
-import { ChevronLeft, Sparkles, Loader2 } from 'lucide-react';
+import { ChevronLeft, Sparkles, Loader2, FileCheck2, ArrowRight } from 'lucide-react';
 import MobileBottomNav from '@/components/navigation/MobileBottomNav';
 import { useResumeStore } from '@/store/useResumeStore';
 import { toast } from 'sonner';
@@ -17,6 +17,8 @@ function BuilderOptionsContent() {
   const setTemplateId = useResumeStore(s => s.setTemplateId);
   const [isUploading, setIsUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
+  const [uploadStatusText, setUploadStatusText] = useState("Analyzing with AI");
+  const [isDragOver, setIsDragOver] = useState(false);
 
   useEffect(() => {
     const tid = searchParams.get('templateId');
@@ -26,14 +28,13 @@ function BuilderOptionsContent() {
     useResumeStore.getState().fetchUserResumes();
   }, [searchParams, setTemplateId]);
 
-  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    // Reset input so the same file can be re-selected after an error
-    e.target.value = "";
-    if (!file) return;
-
+  const processFile = async (file: File) => {
     // Client-side validation
-    const allowedTypes = ["application/pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "text/plain"];
+    const allowedTypes = [
+      "application/pdf", 
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document", 
+      "text/plain"
+    ];
     const allowedExtensions = [".pdf", ".docx", ".txt"];
     const fileExt = file.name.split(".").pop()?.toLowerCase() || "";
     const isAllowed = allowedTypes.includes(file.type) || allowedExtensions.includes(`.${fileExt}`);
@@ -50,33 +51,37 @@ function BuilderOptionsContent() {
     }
 
     setIsUploading(true);
-    setUploadProgress(10);
+    setUploadProgress(15);
+    setUploadStatusText("Reading your document structure...");
 
     const formData = new FormData();
     formData.append("file", file);
 
     try {
-      setUploadProgress(25);
+      setUploadProgress(35);
+      setUploadStatusText("Extracting your work history, skills & achievements...");
 
       const response = await fetch("/api/resume/parse", {
         method: "POST",
         body: formData,
       });
 
-      setUploadProgress(60);
+      setUploadProgress(65);
+      setUploadStatusText("Formatting into clean sections...");
 
       let resultData: any;
       try {
         resultData = await response.json();
       } catch {
-        throw new Error("Failed to read server response. The server may be overloaded. Please try again.");
+        throw new Error("Failed to read server response. Please try again.");
       }
 
       if (!response.ok || !resultData?.success) {
         throw new Error(resultData?.error || "Failed to extract resume data. Please try again.");
       }
 
-      setUploadProgress(80);
+      setUploadProgress(85);
+      setUploadStatusText("Setting up your live preview...");
 
       const { data } = resultData;
       const { createResume } = useResumeStore.getState();
@@ -96,22 +101,53 @@ function BuilderOptionsContent() {
       }
 
       setUploadProgress(100);
-      toast.success("Resume imported successfully! Opening resume builder...");
+      setUploadStatusText("Done! Opening editor...");
+      toast.success("Resume imported successfully!");
 
       setTimeout(() => {
         router.push(`/builder/edit?id=${newId}`);
-      }, 400);
+      }, 350);
 
     } catch (error: any) {
       console.error("[Resume Upload]", error);
-      toast.error(error.message || "Failed to parse resume. Please try starting from scratch.");
+      toast.error(error.message || "Failed to parse resume. Please try starting fresh.");
       setIsUploading(false);
       setUploadProgress(0);
     }
   };
 
+  const handleFileInputChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (file) {
+      await processFile(file);
+    }
+  };
+
+  const handleDragOver = (e: React.DragEvent) => {
+    e.preventDefault();
+    setIsDragOver(true);
+  };
+
+  const handleDragLeave = (e: React.DragEvent) => {
+    e.preventDefault();
+    setIsDragOver(false);
+  };
+
+  const handleDrop = async (e: React.DragEvent) => {
+    e.preventDefault();
+    setIsDragOver(false);
+    const file = e.dataTransfer.files?.[0];
+    if (file) {
+      await processFile(file);
+    }
+  };
+
   const handleCreateScratch = async () => {
     setIsUploading(true);
+    setUploadProgress(20);
+    setUploadStatusText("Setting up your clean workspace...");
+
     try {
       const { createResume } = useResumeStore.getState();
       
@@ -121,6 +157,9 @@ function BuilderOptionsContent() {
       const { data: profile } = user
         ? await supabase.from('profiles').select('*').eq('id', user.id).maybeSingle()
         : { data: null };
+
+      setUploadProgress(50);
+      setUploadStatusText("Pre-filling your basic details...");
 
       const defaultName =
         profile?.full_name ||
@@ -132,7 +171,6 @@ function BuilderOptionsContent() {
       const defaultPhone = profile?.phone_number || meta.phone || "";
       const defaultPhoto = profile?.avatar_url || meta.avatar_url || meta.picture || "";
 
-      // Explicitly construct an empty resume data object with pre-filled candidate profile
       const emptyData = {
         personalInfo: {
           fullName: defaultName,
@@ -154,6 +192,10 @@ function BuilderOptionsContent() {
       };
       
       const resumeTitle = defaultName ? `${defaultName}'s Resume` : 'My Professional Resume';
+      
+      setUploadProgress(80);
+      setUploadStatusText("Launching live editor...");
+
       const newId = await createResume(resumeTitle, emptyData as any);
       
       if (!newId) {
@@ -166,11 +208,13 @@ function BuilderOptionsContent() {
         throw new Error(storeError || "Failed to create resume.");
       }
 
+      setUploadProgress(100);
       router.push(`/builder/edit?id=${newId}&source=scratch`);
     } catch (error: any) {
       console.error("[Create Scratch]", error);
       toast.error(error.message || "Failed to initialize new resume.");
       setIsUploading(false);
+      setUploadProgress(0);
     }
   };
 
@@ -181,7 +225,7 @@ function BuilderOptionsContent() {
       <div className="fixed bottom-0 right-1/4 w-[600px] h-[600px] bg-indigo-100/20 rounded-full blur-[120px] -z-10" />
 
       <header className="sticky top-0 z-50 border-b border-slate-200/60 bg-white/80 backdrop-blur-xl">
-        <div className="max-w-7xl mx-auto px-8 sm:px-12 lg:px-16 h-20 flex items-center justify-between w-full">
+        <div className="max-w-7xl mx-auto px-6 sm:px-12 lg:px-16 h-20 flex items-center justify-between w-full">
           <Link href="/" className="flex items-center gap-2.5 group">
             <img 
               src="/logo.png" 
@@ -195,101 +239,116 @@ function BuilderOptionsContent() {
           
           <Link 
             href="/builder" 
-            className="flex items-center gap-2 px-6 py-2.5 rounded-2xl bg-slate-900 text-white text-sm font-bold hover:bg-slate-800 transition-all shadow-xl shadow-slate-900/20 active:scale-95"
+            className="flex items-center gap-2 px-5 py-2.5 rounded-2xl bg-slate-900 text-white text-xs sm:text-sm font-bold hover:bg-slate-800 transition-all shadow-xl shadow-slate-900/20 active:scale-95"
           >
             <ChevronLeft className="w-4 h-4" />
-            Back to Templates
+            <span>Back to My Resumes</span>
           </Link>
         </div>
       </header>
 
-      <main className="max-w-5xl mx-auto px-4 sm:px-8 lg:px-16 py-12 md:py-20 pb-32 relative z-10">
+      <main className="max-w-4xl mx-auto px-4 sm:px-8 py-12 md:py-16 pb-32 relative z-10">
         <motion.div
-          initial={{ opacity: 0, y: 20 }}
+          initial={{ opacity: 0, y: 15 }}
           animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.8 }}
-          className="text-center mb-20"
+          transition={{ duration: 0.6 }}
+          className="text-center mb-12 sm:mb-16"
         >
-          <div className="inline-flex items-center gap-2 px-5 py-2 rounded-full bg-gradient-to-r from-blue-50 to-indigo-50 border border-blue-200/50 text-xs font-black text-blue-700 uppercase tracking-widest mb-8 shadow-sm shadow-blue-500/10">
-            <Sparkles className="w-4 h-4 text-blue-600" />
-            Step 2 of 3
+          <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-blue-50 border border-blue-200/60 text-[11px] font-black text-blue-700 uppercase tracking-widest mb-6 shadow-xs">
+            <Sparkles className="w-3.5 h-3.5 text-blue-600" />
+            30-Second Quick Start
           </div>
-          <h1 className="text-4xl md:text-6xl font-black tracking-tight text-slate-900 mb-8 leading-[1.1]">
-            How do you want <br />
+
+          <h1 className="text-3xl sm:text-5xl font-black tracking-tight text-slate-900 mb-4 leading-tight">
+            How would you like <br className="hidden sm:inline" />
             <span className="text-transparent bg-clip-text bg-gradient-to-r from-blue-600 to-indigo-600">to start?</span>
           </h1>
-          <p className="text-lg text-slate-500 max-w-2xl mx-auto font-medium leading-relaxed">
-            Choose a method that works best for you. Whether starting fresh or optimizing an existing profile, we've got you covered.
+
+          <p className="text-sm sm:text-base text-slate-500 max-w-xl mx-auto font-medium leading-relaxed">
+            Choose the fastest way to get started. You can easily switch design templates or edit anything at any time.
           </p>
         </motion.div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-8 relative max-w-3xl mx-auto">
-          <StartMethodCard
-            title="From Scratch"
-            description="Start with a blank canvas and build step-by-step with AI guidance."
-            icon="✨"
-            onClick={handleCreateScratch}
-            isLoading={isUploading}
-          />
-          
+        {/* The 2 Primary Action Cards */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-6 relative max-w-2xl mx-auto">
+          {/* Card 1: Upload Old Resume (with Drag & Drop) */}
           <div className="relative">
             <input 
               type="file" 
               id="upload-resume" 
               className="hidden" 
               accept=".pdf,.docx,.txt" 
-              onChange={handleFileUpload}
+              onChange={handleFileInputChange}
               disabled={isUploading}
             />
             <StartMethodCard
-              title="Upload Resume"
-              description="Import your current resume and let AI structure it perfectly."
+              title="Upload Old Resume"
+              description="Drag and drop or select your PDF/Word resume. AI will format and polish it in seconds."
               icon="📁"
+              badge="Fastest if you have a file"
+              isDragOver={isDragOver}
+              onDragOver={handleDragOver}
+              onDragLeave={handleDragLeave}
+              onDrop={handleDrop}
               onClick={() => document.getElementById('upload-resume')?.click()}
               isLoading={isUploading}
             />
           </div>
 
-          <div className="hidden">
-            <StartMethodCard
-              title="Scan & Optimize"
-              description="AI analyzes your resume for ATS scoring and keyword gaps."
-              icon="🔍"
-              onClick={() => document.getElementById('upload-resume')?.click()}
-              isLoading={isUploading}
-            />
-          </div>
+          {/* Card 2: Start Fresh */}
+          <StartMethodCard
+            title="Start Fresh"
+            description="Build step-by-step with simple, friendly AI assistance. Zero typing needed."
+            icon="✨"
+            badge="Pre-filled with your info"
+            onClick={handleCreateScratch}
+            isLoading={isUploading}
+          />
         </div>
 
+        {/* Alternative Template Choice Link */}
+        <div className="text-center mt-12">
+          <Link
+            href="/builder?templates=true"
+            className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-bold text-slate-500 hover:text-blue-600 transition-colors group"
+          >
+            <span>Prefer to pick a design style first? Browse all 20+ templates</span>
+            <ArrowRight className="w-3.5 h-3.5 transition-transform group-hover:translate-x-1" />
+          </Link>
+        </div>
+
+        {/* Animated Progress Indicator */}
         <AnimatePresence>
           {isUploading && (
             <motion.div
-              initial={{ opacity: 0, scale: 0.95 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.95 }}
-              className="mt-16 p-12 rounded-[48px] bg-white border border-blue-100 shadow-[0_30px_60px_-15px_rgba(37,99,235,0.15)] flex flex-col items-center gap-8 text-center relative overflow-hidden"
+              initial={{ opacity: 0, scale: 0.95, y: 15 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.95, y: 15 }}
+              className="mt-12 p-8 sm:p-12 rounded-[36px] bg-white border border-blue-100 shadow-2xl flex flex-col items-center gap-6 text-center relative overflow-hidden"
             >
               <div className="absolute inset-0 bg-gradient-to-br from-blue-50/50 via-transparent to-indigo-50/50" />
               
               <div className="relative z-10">
-                <div className="w-20 h-20 rounded-3xl bg-gradient-to-br from-blue-50 to-indigo-50 border border-blue-100 flex items-center justify-center mb-8 mx-auto shadow-inner">
-                   <Loader2 className="w-10 h-10 text-blue-600 animate-spin" />
+                <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-blue-50 to-indigo-50 border border-blue-100 flex items-center justify-center mb-5 mx-auto shadow-inner">
+                  <Loader2 className="w-8 h-8 text-blue-600 animate-spin" />
                 </div>
-                <h3 className="text-3xl font-black text-slate-900 mb-4 tracking-tight">Analyzing with AI</h3>
-                <p className="text-slate-500 font-medium text-lg max-w-md mx-auto">Our Gemini engine is extracting your career highlights and expertise...</p>
+                <h3 className="text-2xl font-black text-slate-900 mb-2 tracking-tight">Setting Up Your Resume</h3>
+                <p className="text-slate-500 font-medium text-sm max-w-sm mx-auto">
+                  {uploadStatusText}
+                </p>
               </div>
               
-              <div className="w-full max-w-md relative z-10 mt-4">
-                <div className="flex justify-between items-center mb-4 px-1">
-                  <span className="text-xs font-black text-slate-400 uppercase tracking-widest">Processing</span>
-                  <span className="text-sm font-black text-blue-600">{uploadProgress}%</span>
+              <div className="w-full max-w-sm relative z-10">
+                <div className="flex justify-between items-center mb-2 px-1">
+                  <span className="text-[11px] font-black text-slate-400 uppercase tracking-widest">Progress</span>
+                  <span className="text-xs font-black text-blue-600">{uploadProgress}%</span>
                 </div>
-                <div className="w-full h-4 bg-slate-100 rounded-full overflow-hidden shadow-inner p-0.5">
+                <div className="w-full h-3 bg-slate-100 rounded-full overflow-hidden shadow-inner p-0.5">
                   <motion.div 
                     className="h-full bg-gradient-to-r from-blue-500 to-indigo-500 rounded-full shadow-sm"
                     initial={{ width: 0 }}
                     animate={{ width: `${uploadProgress}%` }}
-                    transition={{ duration: 0.5 }}
+                    transition={{ duration: 0.4 }}
                   />
                 </div>
               </div>

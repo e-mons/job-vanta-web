@@ -34,7 +34,7 @@ About Jobvanta:
 2. ATS Optimization: Users can copy-paste a job description to analyze their resume, calculate a matching score, and get specific tailoring suggestions.
 3. Cover Letter Generator: Instantly creates professional cover letters tailored to the selected resume and target job description.
 4. Find Jobs: Matches the user's resume skills against active job listings, enabling simple applications.
-5. Subscription/Plan Tab: Allows users to upgrade to Pro ($9.99/mo) or Enterprise ($14.99/mo) for unlimited AI optimizations, resume storage, and advanced career insights.
+5. Subscription/Plan Tab: Offers 3 clear tiers: Starter (Free Forever: 1 master resume, 3 automated applies, unlimited job search), Job Hunter Pro ($19/mo: 5 tailored resumes, 15 AI applies/day, full interview prep coach), and Career Accelerator ($49/mo: unlimited resumes, 50 AI applies/day fair use, live voice interview simulator).
 6. Settings: Managed under the Profile tab on mobile (Personal info, 2FA, password changes, notification alerts, and account deactivation).
 
 Rules:

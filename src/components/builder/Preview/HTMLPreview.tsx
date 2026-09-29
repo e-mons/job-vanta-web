@@ -72,7 +72,9 @@ export default function HTMLPreview({ data, templateId = 'modern', scale = 1, au
           flexShrink: 0,
         }}
       >
-        {renderTemplate()}
+        <div key={templateId} className="w-full h-full animate-in fade-in zoom-in-[0.99] duration-300">
+          {renderTemplate()}
+        </div>
       </div>
     </div>
   );

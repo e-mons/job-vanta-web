@@ -198,7 +198,7 @@ export default function QAQuestionCard({
           <div className="flex items-start gap-2 text-xs sm:text-sm text-slate-600 bg-slate-50/80 rounded-2xl p-3.5 border border-slate-100">
             <Lightbulb className="w-4 h-4 text-amber-500 mt-0.5 shrink-0" />
             <div>
-              <strong className="text-slate-800 font-bold">Interviewer Focus: </strong>
+              <strong className="text-slate-800 font-bold">What They Want to Hear: </strong>
               <span>{question.what_employer_means}</span>
             </div>
           </div>
@@ -209,7 +209,7 @@ export default function QAQuestionCard({
           <div className="flex items-start gap-2 text-xs text-rose-800 bg-rose-50/60 rounded-2xl p-3 border border-rose-100">
             <AlertCircle className="w-3.5 h-3.5 text-rose-600 mt-0.5 shrink-0" />
             <div>
-              <strong className="font-bold">Why prepare this: </strong>
+              <strong className="font-bold">Why this matters: </strong>
               <span>{question.risk_reason}</span>
             </div>
           </div>
@@ -221,7 +221,7 @@ export default function QAQuestionCard({
         <div className="p-4 sm:p-5 rounded-2xl bg-amber-50 border border-amber-200/90 space-y-3 shadow-xs">
           <div className="flex items-center gap-2 text-amber-900 font-bold text-xs">
             <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-            <span>Quick Clarification Needed</span>
+            <span>Quick Question for You</span>
           </div>
 
           <p className="text-xs sm:text-sm text-amber-950 font-semibold leading-relaxed">
@@ -276,7 +276,7 @@ export default function QAQuestionCard({
           )}
 
           <p className="text-[11px] text-amber-700 font-medium">
-            Your answer will immediately adapt to your real background without inflating claims.
+            Your answer will automatically update based on your real experience.
           </p>
         </div>
       )}
@@ -294,13 +294,13 @@ export default function QAQuestionCard({
             {truthStatus === "verified" && (
               <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
                 <Check className="w-3 h-3 text-emerald-600" />
-                Verified with your experience
+                ✓ Checked & True to Your Experience
               </span>
             )}
             {truthStatus === "confirmed_by_user" && (
               <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-blue-50 text-blue-700 border border-blue-200">
                 <Check className="w-3 h-3 text-blue-600" />
-                Confirmed by you
+                ✓ Confirmed by You
               </span>
             )}
           </div>
@@ -425,7 +425,7 @@ export default function QAQuestionCard({
         {answer?.answer_anchors && answer.answer_anchors.length > 0 && (
           <div className="px-4 py-3 rounded-2xl bg-white border border-slate-200/80 space-y-1.5">
             <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400 block">
-              Key points to remember
+              Key Points to Mention
             </span>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               {answer.answer_anchors.map((anchor, idx) => (
@@ -452,7 +452,7 @@ export default function QAQuestionCard({
           <span>Previous</span>
         </button>
 
-        {/* Center/Right Actions: Practice Aloud + Mark as Ready + Next */}
+        {/* Center/Right Actions: Practice Aloud + Mark as Practiced + Next */}
         <div className="flex items-center gap-2">
           {onStartPractice && (
             <button
@@ -476,7 +476,7 @@ export default function QAQuestionCard({
             }`}
           >
             <CheckCircle2 className="w-3.5 h-3.5" />
-            <span>{question.is_reviewed ? "Reviewed ✓" : "Mark as Ready"}</span>
+            <span>{question.is_reviewed ? "I Know This ✓" : "Mark as Practiced"}</span>
           </button>
 
           <button

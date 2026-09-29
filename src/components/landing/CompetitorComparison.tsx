@@ -36,7 +36,7 @@ const FEATURES = [
   },
   {
     name: 'Pricing (Starts At)',
-    values: ['$9.99/mo', '$29.00/mo', '$24.95/mo', '$29.00/mo', '$49.00/mo', '$39.99/mo']
+    values: ['Free / $19', '$29.00/mo', '$24.95/mo', '$29.00/mo', '$49.00/mo', '$39.99/mo']
   }
 ];
 

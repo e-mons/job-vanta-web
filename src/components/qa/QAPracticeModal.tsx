@@ -362,7 +362,7 @@ export default function QAPracticeModal({
                 <div className="w-12 h-12 border-4 border-blue-600 border-t-transparent rounded-full animate-spin mx-auto" />
                 <h4 className="font-bold text-slate-900 text-sm">Analysing your spoken response...</h4>
                 <p className="text-xs text-slate-500 font-medium">
-                  Checking story structure, role relevance, and Truth Lock consistency.
+                  Checking structure, job match, and keeping your real experience 100% accurate.
                 </p>
               </div>
             )}
@@ -445,7 +445,7 @@ export default function QAPracticeModal({
                   <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-xs text-rose-900 flex items-start gap-2 font-medium">
                     <AlertCircle className="w-4 h-4 text-rose-600 mt-0.5 shrink-0" />
                     <div>
-                      <span className="font-bold block">Check statement consistency:</span>
+                      <span className="font-bold block">Quick Fact Check:</span>
                       <span>{feedbackResult.truthCheck.warning}</span>
                     </div>
                   </div>

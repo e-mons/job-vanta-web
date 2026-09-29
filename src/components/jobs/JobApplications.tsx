@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, useMemo, useCallback } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/utils/supabase/client";
@@ -23,13 +23,17 @@ import {
   Loader2,
   DollarSign,
   RotateCcw,
-  ArrowRight
+  ArrowRight,
+  X,
+  ShieldCheck,
+  FileText
 } from "lucide-react";
 import { format } from "date-fns";
 import MissingFieldsModal from "./MissingFieldsModal";
 import { toast } from "sonner";
 import { FormFieldDefinition, getApplicationStatusMeta, mapToCanonicalStatus } from "@/services/automation/types";
 import { useSubscriptionStore } from "@/store/useSubscription";
+import { useAgentTrackerStore } from "@/store/useAgentTrackerStore";
 import UpgradeModal from "@/components/shared/UpgradeModal";
 
 interface Application {
@@ -57,8 +61,8 @@ export default function JobApplications() {
   const router = useRouter();
   const [applications, setApplications] = useState<Application[]>([]);
   const [loading, setLoading] = useState(true);
-  const [selectedApp, setSelectedApp] = useState<Application | null>(null);
-  const [filterTab, setFilterTab] = useState<"all" | "automated" | "needs_info" | "submitted" | "manual">("all");
+  const [activeInspectorApp, setActiveInspectorApp] = useState<Application | null>(null);
+  const [filterTab, setFilterTab] = useState<"all" | "in_progress" | "action_needed" | "ready_interview" | "manual">("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [isRetrying, setIsRetrying] = useState(false);
 
@@ -73,12 +77,7 @@ export default function JobApplications() {
 
   const supabase = createClient();
 
-  useEffect(() => {
-    fetchApplications();
-  }, []);
-
-  async function fetchApplications() {
-    setLoading(true);
+  const fetchApplications = useCallback(async () => {
     try {
       const { data, error } = await supabase
         .from("job_applications")
@@ -91,33 +90,112 @@ export default function JobApplications() {
       if (error) throw error;
       const apps = (data as Application[]) || [];
       setApplications(apps);
-      if (apps.length > 0 && !selectedApp) {
-        setSelectedApp(apps[0]);
-      }
     } catch (err: any) {
       console.error("Error fetching applications:", err?.message || err);
     } finally {
       setLoading(false);
     }
-  }
+  }, [supabase]);
 
-  // Filter applications
-  const filteredApps = applications.filter((app) => {
-    const canonical = mapToCanonicalStatus(app.status);
-    const matchesSearch =
-      !searchQuery ||
-      app.metadata?.title?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      app.metadata?.company?.toLowerCase().includes(searchQuery.toLowerCase());
+  useEffect(() => {
+    fetchApplications();
+  }, [fetchApplications]);
 
-    if (!matchesSearch) return false;
+  // Real-time synchronization for application status updates
+  useEffect(() => {
+    let channel: any = null;
+    let isMounted = true;
 
-    if (filterTab === "all") return true;
-    if (filterTab === "automated") return app.application_type === "automated";
-    if (filterTab === "manual") return app.application_type === "manual";
-    if (filterTab === "needs_info") return canonical === "needs_info";
-    if (filterTab === "submitted") return canonical === "submitted";
-    return true;
-  });
+    const setupRealtime = async () => {
+      try {
+        const { data: { user } } = await supabase.auth.getUser();
+        if (!user || !isMounted) return;
+
+        channel = supabase
+          .channel(`user-apps-hub-${user.id}-${Math.random().toString(36).substring(2, 7)}`)
+          .on(
+            "postgres_changes",
+            {
+              event: "*",
+              schema: "public",
+              table: "job_applications",
+              filter: `user_id=eq.${user.id}`,
+            },
+            () => {
+              if (isMounted) fetchApplications();
+            }
+          )
+          .subscribe();
+      } catch (e) {
+        console.warn("[JobApplications] Realtime setup error:", e);
+      }
+    };
+
+    setupRealtime();
+
+    return () => {
+      isMounted = false;
+      if (channel) supabase.removeChannel(channel);
+    };
+  }, [supabase, fetchApplications]);
+
+  // Filter applications by pipeline stage & search
+  const filteredApps = useMemo(() => {
+    return applications.filter((app) => {
+      const canonical = mapToCanonicalStatus(app.status);
+      const matchesSearch =
+        !searchQuery ||
+        app.metadata?.title?.toLowerCase().includes(searchQuery.toLowerCase()) ||
+        app.metadata?.company?.toLowerCase().includes(searchQuery.toLowerCase());
+
+      if (!matchesSearch) return false;
+
+      if (filterTab === "all") return true;
+      if (filterTab === "in_progress") {
+        return canonical === "queued" || canonical === "checking" || canonical === "applying";
+      }
+      if (filterTab === "action_needed") {
+        return canonical === "needs_info" || canonical === "action_required" || canonical === "failed";
+      }
+      if (filterTab === "ready_interview") {
+        return canonical === "submitted";
+      }
+      if (filterTab === "manual") {
+        return app.application_type === "manual";
+      }
+      return true;
+    });
+  }, [applications, filterTab, searchQuery]);
+
+  // Counts for pipeline tabs
+  const tabCounts = useMemo(() => {
+    let inProgress = 0;
+    let actionNeeded = 0;
+    let readyInterview = 0;
+    let manual = 0;
+
+    applications.forEach((app) => {
+      const canonical = mapToCanonicalStatus(app.status);
+      if (canonical === "queued" || canonical === "checking" || canonical === "applying") {
+        inProgress++;
+      } else if (canonical === "needs_info" || canonical === "action_required" || canonical === "failed") {
+        actionNeeded++;
+      } else if (canonical === "submitted") {
+        readyInterview++;
+      }
+      if (app.application_type === "manual") {
+        manual++;
+      }
+    });
+
+    return {
+      all: applications.length,
+      in_progress: inProgress,
+      action_needed: actionNeeded,
+      ready_interview: readyInterview,
+      manual: manual,
+    };
+  }, [applications]);
 
   const handleOpenMissingModal = (app: Application) => {
     setMissingModalAppId(app.id);
@@ -153,6 +231,10 @@ export default function JobApplications() {
     }
   };
 
+  const handleNavigateToInterviewPrep = (appId: string) => {
+    router.push(`/applications/${appId}/prepare`);
+  };
+
   if (loading) {
     return (
       <div className="flex flex-col items-center justify-center min-h-[400px] gap-3">
@@ -164,50 +246,58 @@ export default function JobApplications() {
 
   if (applications.length === 0) {
     return (
-      <div className="text-center py-16 bg-white rounded-3xl border border-slate-200/80 shadow-sm max-w-xl mx-auto p-8">
-        <div className="w-16 h-16 bg-blue-50 rounded-2xl flex items-center justify-center mx-auto mb-4 text-blue-600">
+      <div className="text-center py-20 bg-white rounded-3xl border border-slate-200 shadow-sm max-w-xl mx-auto p-8 space-y-4">
+        <div className="w-16 h-16 bg-blue-50 text-blue-600 rounded-3xl flex items-center justify-center mx-auto shadow-sm">
           <Briefcase className="w-8 h-8 text-blue-600" />
         </div>
-        <h3 className="text-xl font-black text-slate-900 mb-2">No Job Applications Yet</h3>
-        <p className="text-slate-500 font-medium mb-6 max-w-sm mx-auto text-xs sm:text-sm leading-relaxed">
-          Find your dream role on the Job Search page. Apply with one click manually or let Auto Apply handle it hands-free!
+        <h3 className="text-xl font-black text-slate-900">No Job Applications Yet</h3>
+        <p className="text-slate-500 font-medium text-xs sm:text-sm max-w-sm mx-auto leading-relaxed">
+          Find matching roles on the Job Search page. Apply with 1 click using AI Auto-Apply or apply manually!
         </p>
         <Link 
           href="/jobs" 
-          className="inline-flex items-center gap-2 px-6 py-3 bg-blue-600 text-white rounded-xl font-bold hover:bg-blue-700 transition-all shadow-md shadow-blue-600/20 text-xs"
+          className="inline-flex items-center gap-2 px-6 py-3 bg-blue-600 hover:bg-blue-700 text-white rounded-2xl font-black transition-all shadow-md shadow-blue-600/20 text-xs"
         >
-          <span>Discover Job Matches</span>
-          <ChevronRight className="w-4 h-4" />
+          <span>Find Job Opportunities</span>
+          <ArrowRight className="w-4 h-4" />
         </Link>
       </div>
     );
   }
 
   return (
-    <div className="space-y-5">
-      {/* Filter and Search Bar */}
-      <div className="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3 p-3 sm:p-4 rounded-2xl bg-white border border-slate-200/80 shadow-xs">
-        {/* Filter Tabs */}
-        <div className="flex items-center gap-1 overflow-x-auto pb-1 md:pb-0">
+    <div className="space-y-6">
+      
+      {/* 🚀 Filter and Search Bar */}
+      <div className="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3 p-3 sm:p-4 rounded-3xl bg-white border border-slate-200 shadow-sm">
+        
+        {/* Pipeline Stage Tabs */}
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 md:pb-0 scrollbar-none">
           {[
-            { id: "all", label: "All", count: applications.length },
-            { id: "automated", label: "Auto Apply", count: applications.filter(a => a.application_type === "automated").length },
-            { id: "needs_info", label: "Needs Info", count: applications.filter(a => mapToCanonicalStatus(a.status) === "needs_info").length },
-            { id: "submitted", label: "Submitted", count: applications.filter(a => mapToCanonicalStatus(a.status) === "submitted").length },
-            { id: "manual", label: "Manual", count: applications.filter(a => a.application_type === "manual").length },
+            { id: "all", label: "All", count: tabCounts.all },
+            { id: "ready_interview", label: "Ready to Practice", count: tabCounts.ready_interview, highlight: true },
+            { id: "in_progress", label: "In Progress", count: tabCounts.in_progress },
+            { id: "action_needed", label: "Action Needed", count: tabCounts.action_needed, warning: tabCounts.action_needed > 0 },
+            { id: "manual", label: "Manual", count: tabCounts.manual },
           ].map((tab) => (
             <button
               key={tab.id}
               onClick={() => setFilterTab(tab.id as any)}
-              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap flex items-center gap-1.5 ${
+              className={`px-3.5 py-2 rounded-2xl text-xs font-bold transition-all whitespace-nowrap flex items-center gap-2 cursor-pointer ${
                 filterTab === tab.id
-                  ? "bg-blue-600 text-white shadow-xs"
-                  : "bg-slate-50 hover:bg-slate-100 text-slate-600 border border-slate-200/60"
+                  ? "bg-blue-600 text-white shadow-sm"
+                  : tab.warning
+                  ? "bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200"
+                  : "bg-slate-50 hover:bg-slate-100 text-slate-600 border border-slate-200/70"
               }`}
             >
               <span>{tab.label}</span>
-              <span className={`px-1.5 py-0.2 rounded-md text-[10px] font-extrabold ${
-                filterTab === tab.id ? "bg-white/25 text-white" : "bg-slate-200 text-slate-700"
+              <span className={`px-2 py-0.5 rounded-lg text-[10px] font-black ${
+                filterTab === tab.id 
+                  ? "bg-white/20 text-white" 
+                  : tab.warning 
+                  ? "bg-amber-200 text-amber-900" 
+                  : "bg-slate-200 text-slate-700"
               }`}>
                 {tab.count}
               </span>
@@ -215,314 +305,277 @@ export default function JobApplications() {
           ))}
         </div>
 
-        {/* Search */}
-        <div className="relative min-w-[220px]">
-          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+        {/* Quick Search */}
+        <div className="relative min-w-[240px]">
+          <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
           <input
             type="text"
-            placeholder="Search by role or company..."
+            placeholder="Search role or company..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full pl-8 pr-3 py-1.5 rounded-xl bg-slate-50 border border-slate-200 text-xs font-medium text-slate-900 placeholder:text-slate-400 outline-none focus:border-blue-500"
+            className="w-full pl-9 pr-3 py-2 rounded-2xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-900 placeholder:text-slate-400 outline-none focus:border-blue-500 focus:bg-white transition-all"
           />
         </div>
       </div>
 
-      {/* Main Layout: List & Detail Inspector */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Applications List */}
-        <div className="lg:col-span-5 space-y-3">
-          {filteredApps.map((app) => {
-            const isSelected = selectedApp?.id === app.id;
-            const canonical = mapToCanonicalStatus(app.status);
-            const statusMeta = getApplicationStatusMeta(canonical);
-            const isAutomated = app.application_type === "automated";
+      {/* 🎯 The Clean Applications Grid/List */}
+      <div className="space-y-3">
+        {filteredApps.map((app) => {
+          const canonical = mapToCanonicalStatus(app.status);
+          const statusMeta = getApplicationStatusMeta(canonical);
+          const isAutomated = app.application_type === "automated";
 
-            return (
-              <div
-                key={app.id}
-                onClick={() => setSelectedApp(app)}
-                className={`p-4 rounded-2xl border transition-all cursor-pointer ${
-                  isSelected 
-                    ? "bg-white border-blue-600 shadow-md ring-2 ring-blue-600/20" 
-                    : canonical === "needs_info"
-                    ? "bg-amber-50/50 border-amber-300 hover:border-amber-400"
-                    : "bg-white border-slate-200/80 hover:border-slate-300"
-                }`}
-              >
-                <div className="flex items-start justify-between gap-3 mb-2">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <div className={`w-9 h-9 rounded-xl flex items-center justify-center font-black text-white text-xs shrink-0 ${
-                      canonical === "needs_info" ? "bg-amber-500" : isAutomated ? "bg-indigo-600" : "bg-blue-600"
-                    }`}>
-                      {app.metadata?.company?.charAt(0) || "J"}
-                    </div>
-                    <div className="min-w-0">
-                      <h4 className="font-bold text-slate-900 text-xs sm:text-sm truncate leading-tight">
-                        {app.metadata?.title}
-                      </h4>
-                      <p className="text-xs text-slate-500 font-semibold truncate mt-0.5">
-                        {app.metadata?.company}
-                      </p>
-                    </div>
-                  </div>
-
-                  {/* Canonical Status Pill */}
-                  <span className={`px-2 py-0.5 rounded-lg text-[10px] font-extrabold uppercase tracking-wider shrink-0 border ${statusMeta.badgeBg} ${statusMeta.badgeText} ${statusMeta.badgeBorder}`}>
-                    {statusMeta.label}
-                  </span>
+          return (
+            <div
+              key={app.id}
+              className="p-5 sm:p-6 rounded-3xl bg-white border border-slate-200/90 shadow-sm hover:border-blue-400 hover:shadow-md transition-all flex flex-col md:flex-row md:items-center justify-between gap-4 group"
+            >
+              {/* Left Column: Company & Role Details */}
+              <div className="flex items-start gap-4 min-w-0">
+                <div className={`w-12 h-12 rounded-2xl flex items-center justify-center font-black text-white text-base shrink-0 shadow-sm ${
+                  canonical === "needs_info" ? "bg-amber-500" : isAutomated ? "bg-indigo-600" : "bg-blue-600"
+                }`}>
+                  {app.metadata?.company?.charAt(0) || "J"}
                 </div>
 
-                {/* Sub Metadata Row */}
-                <div className="flex items-center justify-between text-[11px] text-slate-400 font-semibold pt-2 border-t border-slate-100">
-                  <span className="flex items-center gap-1.5">
-                    {isAutomated ? (
-                      <span className="text-indigo-600 flex items-center gap-1 font-bold">
-                        <Bot className="w-3 h-3" />
-                        Auto Apply
-                      </span>
-                    ) : (
-                      <span className="text-slate-500 flex items-center gap-1">
-                        <User className="w-3 h-3" />
-                        Manual
-                      </span>
-                    )}
-                    {app.metadata?.platform && (
-                      <span>• {app.metadata.platform}</span>
-                    )}
-                  </span>
+                <div className="space-y-1 min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h3 className="font-black text-slate-900 text-sm sm:text-base leading-tight truncate">
+                      {app.metadata?.title || "Application"}
+                    </h3>
 
-                  <span className="flex items-center gap-1 text-slate-400">
-                    <Calendar className="w-3 h-3" />
-                    {format(new Date(app.created_at), "MMM d")}
-                  </span>
+                    {/* Auto Apply vs Manual Pill */}
+                    <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg text-[10px] font-black uppercase tracking-wider ${
+                      isAutomated 
+                        ? "bg-indigo-50 text-indigo-700 border border-indigo-200" 
+                        : "bg-slate-100 text-slate-600 border border-slate-200"
+                    }`}>
+                      {isAutomated ? <Bot className="w-3 h-3" /> : <User className="w-3 h-3" />}
+                      <span>{isAutomated ? "Auto Apply" : "Manual"}</span>
+                    </span>
+
+                    {/* Platform Tag */}
+                    {app.metadata?.platform && (
+                      <span className="px-2 py-0.5 rounded-lg text-[10px] font-extrabold uppercase tracking-wider bg-slate-100 text-slate-500 border border-slate-200">
+                        {app.metadata.platform}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500 font-semibold">
+                    <span className="flex items-center gap-1 font-bold text-slate-700">
+                      <Building2 className="w-3.5 h-3.5 text-blue-600" />
+                      {app.metadata?.company}
+                    </span>
+                    {app.metadata?.location && (
+                      <span className="flex items-center gap-1 text-slate-400">
+                        <MapPin className="w-3.5 h-3.5" />
+                        {app.metadata.location}
+                      </span>
+                    )}
+                    <span className="flex items-center gap-1 text-slate-400">
+                      <Calendar className="w-3.5 h-3.5" />
+                      Applied {format(new Date(app.created_at), "MMM d, yyyy")}
+                    </span>
+                  </div>
                 </div>
               </div>
-            );
-          })}
-        </div>
 
-        {/* Application Details Inspector */}
-        <div className="lg:col-span-7 sticky top-24">
-          <AnimatePresence mode="wait">
-            {selectedApp ? (
-              <motion.div
-                key={selectedApp.id}
-                initial={{ opacity: 0, y: 10 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -10 }}
-                className="bg-white rounded-3xl border border-slate-200/80 p-5 sm:p-7 shadow-sm space-y-5"
-              >
-                {/* Header Info */}
-                <div className="flex items-start justify-between gap-4 pb-4 border-b border-slate-100">
-                  <div className="space-y-1">
-                    <div className="flex items-center gap-2">
-                      <span className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase tracking-wider ${
-                        selectedApp.application_type === "automated" 
-                          ? "bg-indigo-50 text-indigo-700 border border-indigo-200"
-                          : "bg-slate-100 text-slate-700"
-                      }`}>
-                        {selectedApp.application_type === "automated" ? "Auto Apply" : "Manual Apply"}
-                      </span>
-                      {selectedApp.metadata?.platform && (
-                        <span className="px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase tracking-wider bg-slate-100 text-slate-600">
-                          {selectedApp.metadata.platform}
-                        </span>
-                      )}
-                    </div>
-
-                    <h2 className="text-xl sm:text-2xl font-black text-slate-900 leading-tight">
-                      {selectedApp.metadata?.title}
-                    </h2>
-                    <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500 font-semibold pt-0.5">
-                      <span className="flex items-center gap-1 text-slate-800 font-bold">
-                        <Building2 className="w-3.5 h-3.5 text-blue-600" />
-                        {selectedApp.metadata?.company}
-                      </span>
-                      {selectedApp.metadata?.location && (
-                        <span className="flex items-center gap-1 text-slate-400">
-                          <MapPin className="w-3.5 h-3.5" />
-                          {selectedApp.metadata.location}
-                        </span>
-                      )}
-                      {selectedApp.metadata?.salary && (
-                        <span className="flex items-center gap-1 text-emerald-700 font-bold">
-                          <DollarSign className="w-3.5 h-3.5" />
-                          {selectedApp.metadata.salary}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-
-                  {selectedApp.metadata?.applyLink && (
-                    <a 
-                      href={selectedApp.metadata.applyLink}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-slate-400 hover:text-blue-600 transition-colors"
-                      title="Open Job URL"
-                    >
-                      <ExternalLink className="w-4 h-4" />
-                    </a>
-                  )}
+              {/* Right Column: Status & Primary Action Button */}
+              <div className="flex flex-col sm:flex-row items-start sm:items-center gap-3 shrink-0 pt-2 md:pt-0 border-t md:border-t-0 border-slate-100">
+                
+                {/* Canonical Status Badge */}
+                <div className={`px-3 py-1.5 rounded-xl text-xs font-black uppercase tracking-wider border flex items-center gap-1.5 ${statusMeta.badgeBg} ${statusMeta.badgeText} ${statusMeta.badgeBorder}`}>
+                  {canonical === "checking" && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  {canonical === "needs_info" && <AlertTriangle className="w-3.5 h-3.5 text-amber-600 animate-bounce" />}
+                  {canonical === "queued" && <Sparkles className="w-3.5 h-3.5" />}
+                  {canonical === "applying" && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  {canonical === "action_required" && <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />}
+                  {canonical === "submitted" && <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />}
+                  {canonical === "failed" && <AlertTriangle className="w-3.5 h-3.5 text-rose-600" />}
+                  <span>{statusMeta.label}</span>
                 </div>
 
-                {/* Status Box & Plain-English Explanation */}
-                {(() => {
-                  const canonical = mapToCanonicalStatus(selectedApp.status);
-                  const meta = getApplicationStatusMeta(canonical);
+                {/* Primary Action Button */}
+                {canonical === "submitted" && (
+                  <button
+                    onClick={() => handleNavigateToInterviewPrep(app.id)}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white font-black text-xs shadow-md shadow-blue-600/25 transition-all hover:scale-[1.01] active:scale-[0.99] cursor-pointer"
+                  >
+                    <Sparkles className="w-3.5 h-3.5 text-yellow-300" />
+                    <span>Practice Interview</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                )}
 
-                  return (
-                    <div className={`p-4 sm:p-5 rounded-2xl border space-y-3 ${meta.badgeBg} ${meta.badgeBorder}`}>
-                      <div className="flex items-center justify-between">
-                        <div className="flex items-center gap-2">
-                          <span className={`w-2.5 h-2.5 rounded-full ${
-                            canonical === "submitted" ? "bg-emerald-500" :
-                            canonical === "failed" ? "bg-rose-500" :
-                            canonical === "needs_info" ? "bg-amber-500 animate-bounce" :
-                            canonical === "action_required" ? "bg-orange-500" :
-                            "bg-blue-600 animate-pulse"
-                          }`} />
-                          <span className="text-xs font-black uppercase tracking-wider text-slate-900">
-                            {meta.label}
-                          </span>
-                        </div>
+                {canonical === "needs_info" && (
+                  <button
+                    onClick={() => handleOpenMissingModal(app)}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-amber-600 hover:bg-amber-700 text-white font-black text-xs shadow-md shadow-amber-600/25 transition-all cursor-pointer animate-pulse"
+                  >
+                    <AlertTriangle className="w-3.5 h-3.5" />
+                    <span>Fill 1 Missing Detail</span>
+                  </button>
+                )}
 
-                        <span className="text-[11px] font-semibold text-slate-400">
-                          Updated: {format(new Date(selectedApp.updated_at || selectedApp.created_at), "MMM d, h:mm a")}
-                        </span>
-                      </div>
+                {(canonical === "checking" || canonical === "applying" || canonical === "queued") && (
+                  <button
+                    onClick={() => useAgentTrackerStore.getState().restore()}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-black text-xs shadow-md shadow-indigo-600/25 transition-all cursor-pointer"
+                  >
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>View Live Tracker</span>
+                  </button>
+                )}
 
-                      <p className="text-xs sm:text-sm font-medium text-slate-800 leading-relaxed">
-                        {selectedApp.error_message || meta.description}
-                      </p>
+                {canonical === "failed" && (
+                  <button
+                    onClick={() => handleRetryApplication(app)}
+                    disabled={isRetrying}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-rose-600 hover:bg-rose-700 text-white font-black text-xs shadow-md shadow-rose-600/25 transition-all cursor-pointer disabled:opacity-60"
+                  >
+                    <RotateCcw className={`w-3.5 h-3.5 ${isRetrying ? "animate-spin" : ""}`} />
+                    <span>Retry Auto Apply</span>
+                  </button>
+                )}
 
-                      {/* Primary Next Action */}
-                      <div className="pt-1 flex flex-wrap items-center gap-2">
-                        {canonical === "needs_info" && (
-                          <button
-                            onClick={() => handleOpenMissingModal(selectedApp)}
-                            className="inline-flex items-center gap-1.5 px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs rounded-xl shadow-xs transition-colors"
-                          >
-                            <span>Complete & Continue</span>
-                            <ArrowRight className="w-3.5 h-3.5" />
-                          </button>
-                        )}
+                {/* Inspect Details Button */}
+                <button
+                  type="button"
+                  onClick={() => setActiveInspectorApp(app)}
+                  className="p-2.5 rounded-2xl border border-slate-200 text-slate-400 hover:text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer"
+                  title="View Application Details"
+                >
+                  <Eye className="w-4 h-4" />
+                </button>
 
-                        {canonical === "action_required" && selectedApp.metadata?.applyLink && (
-                          <a
-                            href={selectedApp.metadata.applyLink}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1.5 px-4 py-2 bg-orange-600 hover:bg-orange-700 text-white font-bold text-xs rounded-xl transition-colors"
-                          >
-                            <span>Open Application Page</span>
-                            <ExternalLink className="w-3.5 h-3.5" />
-                          </a>
-                        )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
 
-                        {canonical === "failed" && (
-                          <button
-                            onClick={() => handleRetryApplication(selectedApp)}
-                            disabled={isRetrying}
-                            className="inline-flex items-center gap-1.5 px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs rounded-xl transition-colors disabled:opacity-50"
-                          >
-                            <RotateCcw className={`w-3.5 h-3.5 ${isRetrying ? "animate-spin" : ""}`} />
-                            <span>{isRetrying ? "Retrying..." : "Retry Auto Apply"}</span>
-                          </button>
-                        )}
-
-                        {canonical === "submitted" && (
-                          <button
-                            onClick={() => {
-                              const tier = getPlanTier();
-                              if (tier === 'free') {
-                                setIsUpgradeModalOpen(true);
-                              } else {
-                                router.push(`/applications/${selectedApp.id}/prepare`);
-                              }
-                            }}
-                            className="inline-flex items-center gap-1.5 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl shadow-xs transition-colors"
-                          >
-                            <Sparkles className="w-3.5 h-3.5" />
-                            <span>Prepare Me (Interview Q&A)</span>
-                            <ArrowRight className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })()}
-
-                {/* Resume Snapshot & Linked Documents */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-1">
-                    <span className="text-[10px] font-black uppercase tracking-wider text-slate-400 block">
-                      Resume Used
-                    </span>
-                    <div className="flex items-center justify-between">
-                      <span className="font-bold text-slate-900 text-xs truncate">
-                        {selectedApp.resumes?.title || "Profile Resume"}
-                      </span>
-                      {selectedApp.resume_id && (
-                        <Link
-                          href={`/resumes/${selectedApp.resume_id}`}
-                          className="text-[11px] font-bold text-blue-600 hover:underline flex items-center gap-1"
-                        >
-                          <Eye className="w-3 h-3" />
-                          <span>View</span>
-                        </Link>
-                      )}
-                    </div>
+      {/* 📑 Slide-Over Inspector Drawer */}
+      <AnimatePresence>
+        {activeInspectorApp && (
+          <>
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setActiveInspectorApp(null)}
+              className="fixed inset-0 bg-slate-900/40 backdrop-blur-sm z-50 cursor-pointer"
+            />
+            <motion.div
+              initial={{ x: "100%" }}
+              animate={{ x: 0 }}
+              exit={{ x: "100%" }}
+              transition={{ type: "spring", damping: 25, stiffness: 220 }}
+              className="fixed right-0 top-0 bottom-0 w-full max-w-lg bg-white shadow-2xl z-50 overflow-y-auto p-6 space-y-6 cursor-default"
+            >
+              {/* Drawer Header */}
+              <div className="flex items-center justify-between pb-4 border-b border-slate-100">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center font-black">
+                    {activeInspectorApp.metadata?.company?.charAt(0) || "J"}
                   </div>
-
-                  <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-1">
-                    <span className="text-[10px] font-black uppercase tracking-wider text-slate-400 block">
-                      Application Type
-                    </span>
-                    <span className="font-bold text-slate-900 text-xs capitalize">
-                      {selectedApp.application_type === "automated" ? "AI Agent Autonomous" : "Direct Manual"}
-                    </span>
-                  </div>
-                </div>
-
-                {/* Direct Prepare Me Promotion Bar */}
-                <div className="p-4 sm:p-5 rounded-2xl bg-gradient-to-br from-blue-50/70 via-indigo-50/40 to-white border border-blue-100/80 flex items-center justify-between gap-4">
                   <div>
-                    <h4 className="font-black text-slate-900 text-xs sm:text-sm">
-                      Prepare for {selectedApp.metadata?.company || "Interviews"}
-                    </h4>
-                    <p className="text-[11px] text-slate-500 font-medium">
-                      Practice role-predicted questions, STAR answers, and Truth Lock talking points.
+                    <h3 className="font-black text-slate-900 text-base leading-tight">
+                      {activeInspectorApp.metadata?.title}
+                    </h3>
+                    <p className="text-xs text-slate-500 font-bold">{activeInspectorApp.metadata?.company}</p>
+                  </div>
+                </div>
+
+                <button
+                  onClick={() => setActiveInspectorApp(null)}
+                  className="p-2 rounded-xl text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition-colors cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              {/* Status Explanation Card */}
+              {(() => {
+                const canonical = mapToCanonicalStatus(activeInspectorApp.status);
+                const meta = getApplicationStatusMeta(canonical);
+                return (
+                  <div className={`p-4 rounded-2xl border space-y-2.5 ${meta.badgeBg} ${meta.badgeBorder}`}>
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-black uppercase tracking-wider text-slate-900">
+                        {meta.label}
+                      </span>
+                      <span className="text-[11px] font-semibold text-slate-400">
+                        Updated {format(new Date(activeInspectorApp.updated_at || activeInspectorApp.created_at), "MMM d, h:mm a")}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-800 font-medium leading-relaxed">
+                      {activeInspectorApp.error_message || meta.description}
                     </p>
                   </div>
+                );
+              })()}
 
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const tier = getPlanTier();
-                      if (tier === 'free') {
-                        setIsUpgradeModalOpen(true);
-                      } else {
-                        router.push(`/applications/${selectedApp.id}/prepare`);
-                      }
-                    }}
-                    className="inline-flex items-center gap-1 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-bold text-xs shadow-xs transition-colors shrink-0"
-                  >
-                    <span>Prepare Me</span>
-                    <ChevronRight className="w-3.5 h-3.5" />
-                  </button>
+              {/* Resume & Metadata */}
+              <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3">
+                <h4 className="text-[10px] font-black uppercase tracking-wider text-slate-400">Application Info</h4>
+                
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-slate-500 font-semibold">Resume Used:</span>
+                  <span className="font-bold text-slate-900">
+                    {activeInspectorApp.resumes?.title || "Profile Snapshot"}
+                  </span>
                 </div>
-              </motion.div>
-            ) : (
-              <div className="bg-slate-50 rounded-3xl border border-dashed border-slate-200 p-16 flex flex-col items-center justify-center text-center">
-                <Briefcase className="w-10 h-10 text-slate-300 mb-2" />
-                <p className="text-slate-400 font-bold uppercase tracking-wider text-xs">Select an application to view details</p>
+
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-slate-500 font-semibold">Application Method:</span>
+                  <span className="font-bold text-slate-900 capitalize">
+                    {activeInspectorApp.application_type === "automated" ? "AI Autonomous Auto-Apply" : "Direct Manual"}
+                  </span>
+                </div>
+
+                {activeInspectorApp.metadata?.applyLink && (
+                  <div className="pt-2 border-t border-slate-200/70 flex items-center justify-between text-xs">
+                    <span className="text-slate-500 font-semibold">ATS Job Link:</span>
+                    <a
+                      href={activeInspectorApp.metadata.applyLink}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-blue-600 font-bold hover:underline inline-flex items-center gap-1"
+                    >
+                      <span>Open Link</span>
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </a>
+                  </div>
+                )}
               </div>
-            )}
-          </AnimatePresence>
-        </div>
-      </div>
+
+              {/* Interview Practice Bridge */}
+              <div className="p-5 rounded-2xl bg-gradient-to-br from-blue-600 via-indigo-600 to-purple-600 text-white shadow-xl shadow-blue-600/15 space-y-3">
+                <div className="flex items-center gap-2">
+                  <Sparkles className="w-5 h-5 text-yellow-300" />
+                  <h4 className="font-black text-sm">Prepare for this Interview</h4>
+                </div>
+                <p className="text-xs text-blue-100 font-medium leading-relaxed">
+                  Practice questions tailored directly to {activeInspectorApp.metadata?.company || "this company"}&apos;s job description with our AI Voice & Text simulator.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveInspectorApp(null);
+                    handleNavigateToInterviewPrep(activeInspectorApp.id);
+                  }}
+                  className="w-full py-3 px-4 rounded-xl bg-white text-blue-700 font-black text-xs hover:bg-blue-50 transition-all shadow-md cursor-pointer flex items-center justify-center gap-2"
+                >
+                  <span>Launch Interview Prep Studio</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+            </motion.div>
+          </>
+        )}
+      </AnimatePresence>
 
       {/* Missing Fields Modal */}
       <MissingFieldsModal
@@ -530,19 +583,18 @@ export default function JobApplications() {
         onClose={() => setIsMissingModalOpen(false)}
         applicationId={missingModalAppId}
         missingFields={missingModalFields}
-        jobTitle={selectedApp?.metadata?.title}
-        company={selectedApp?.metadata?.company}
         onSuccess={() => {
           fetchApplications();
         }}
       />
 
+      {/* Upgrade Modal */}
       <UpgradeModal
         isOpen={isUpgradeModalOpen}
         onClose={() => setIsUpgradeModalOpen(false)}
         targetTier="pro"
         featureContext="prepare_me"
-        reason="The Prepare Me feature (Job-Specific AI Questions & Answers) is available exclusively on Pro and Unlimited plans. Upgrade to Pro Plan to continue."
+        reason="Role-specific interview preparation is available with unlimited practice on Job Hunter Pro ($19/mo) and Career Accelerator ($49/mo). Upgrade to continue."
       />
     </div>
   );

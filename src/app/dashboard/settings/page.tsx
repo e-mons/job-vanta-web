@@ -431,7 +431,7 @@ export default function SettingsPage() {
                          {[
                           { label: 'Status', value: subStatus === 'none' ? 'FREE' : subStatus?.toUpperCase(), color: subStatus === 'none' ? 'text-slate-400' : 'text-emerald-400' },
                           { label: 'Next Billing', value: currentPeriodEnd ? new Date(currentPeriodEnd).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' }) : '—', color: 'text-white' },
-                          { label: 'Amount', value: getPlanTier() === 'free' ? '$0.00' : `$${PLANS.find(p => p.id === getPlanTier())?.price || '29'}.00 / mo`, color: 'text-white' },
+                          { label: 'Amount', value: getPlanTier() === 'free' ? '$0.00' : `$${PLANS.find(p => p.id === getPlanTier())?.price || '19'}.00 / mo`, color: 'text-white' },
                         ].map((stat, i) => (
                           <div key={i} className="p-6 rounded-3xl bg-white/5 border border-white/10 backdrop-blur-sm">
                             <p className="text-[10px] font-black uppercase tracking-widest text-slate-500 mb-2">{stat.label}</p>

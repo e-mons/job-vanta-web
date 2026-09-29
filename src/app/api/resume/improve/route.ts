@@ -26,18 +26,19 @@ export async function POST(req: NextRequest) {
     }
 
     const prompt = `
-      You are an expert resume writer and career coach. 
-      Improve the following "${section}" content from a professional resume.
+      You are an elite resume writer and career strategist.
+      Improve or generate content for the following section: "${section}".
       
-      Original text:
+      Input:
       "${text}"
       
       Rules:
-      - Make it more impactful, concise, and professional
-      - Use strong action verbs where appropriate
-      - Quantify achievements when possible
-      - Keep the same general meaning but elevate the language
-      - Return ONLY the improved text, nothing else — no quotes, no labels, no explanation
+      - Make it impactful, concise, and executive-ready
+      - Use strong action verbs (e.g., Spearheaded, Orchestrated, Optimized, Accelerated)
+      - Quantify achievements where appropriate (percentages, efficiencies, metrics)
+      - Keep all underlying facts, dates, and truths realistic and accurate
+      - If generating multiple points or ideas, output clean bullet points separated by newlines without introductory text
+      - Return ONLY the refined text itself, nothing else — no surrounding quotes, no markdown headers, no conversational filler
     `;
 
     const improvedText = await callGeminiWithFallback(prompt);

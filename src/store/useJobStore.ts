@@ -81,9 +81,11 @@ interface JobState {
       isRemote?: boolean;
       jobType?: string;
       experienceLevel?: string;
+      query?: string;
     },
     resumeId?: string,
-    platforms?: JobPlatform[]
+    platforms?: JobPlatform[],
+    query?: string
   ) => Promise<void>;
   setSelectedPlatforms: (platforms: JobPlatform[]) => void;
   togglePlatform: (platform: JobPlatform) => void;
@@ -179,13 +181,14 @@ export const useJobStore = create<JobState>()((set, get) => ({
     }
   },
 
-  searchByResume: async (skills, filters, resumeId, platforms) => {
+  searchByResume: async (skills, filters, resumeId, platforms, query) => {
     set({ isLoading: true, error: null, hasSearched: true });
     try {
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 45000);
 
       const activePlatforms = platforms || get().selectedPlatforms;
+      const q = query || filters?.query || "";
 
       const res = await fetch(`/api/jobs/search`, {
         method: "POST",
@@ -197,6 +200,7 @@ export const useJobStore = create<JobState>()((set, get) => ({
           skills,
           filters,
           platforms: activePlatforms,
+          query: q || undefined,
         }),
         signal: controller.signal,
       });
@@ -212,7 +216,7 @@ export const useJobStore = create<JobState>()((set, get) => ({
 
       set({
         searchResults: data.jobs || [],
-        searchQuery: data.query || skills.join(", "),
+        searchQuery: q || data.query || skills.join(", "),
         isLoading: false,
       });
     } catch (err) {

@@ -1,23 +1,40 @@
 "use client";
 
-import { useEffect } from 'react';
-import { motion } from 'framer-motion';
-import { Check, Zap, Crown, Shield, Rocket, Sparkles, MessageCircle } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { motion, AnimatePresence } from 'framer-motion';
+import { 
+  Check, 
+  Zap, 
+  Crown, 
+  Shield, 
+  Rocket, 
+  Sparkles, 
+  HelpCircle, 
+  ChevronDown, 
+  ArrowRight, 
+  CheckCircle2, 
+  Lock, 
+  Flame, 
+  Clock, 
+  ShieldCheck, 
+  HeartHandshake
+} from 'lucide-react';
 import Link from 'next/link';
 import Navbar from '@/components/landing/Navbar';
 import Footer from '@/components/landing/Footer';
-
 import { createClient } from '@/utils/supabase/client';
 import { useSubscriptionStore } from '@/store/useSubscription';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
-
 import { PLANS } from '@/config/plans';
 
 export default function PricingPage() {
   const router = useRouter();
-  const { createCheckoutSession, isLoading, error: subError } = useSubscriptionStore();
-  
+  const { createCheckoutSession, isLoading, error: subError, getPlanTier } = useSubscriptionStore();
+  const currentTier = getPlanTier();
+
+  const [activeFaq, setActiveFaq] = useState<number | null>(null);
+
   useEffect(() => {
     if (subError) {
       toast.error(subError);
@@ -45,115 +62,359 @@ export default function PricingPage() {
     await createCheckoutSession(plan.priceId, redirectFromUrl || undefined);
   };
 
-  const getIcon = (name: string, highlighted: boolean) => {
+  const getIcon = (name: string) => {
     switch (name) {
-      case 'Shield': return <Shield className={`w-6 h-6 ${highlighted ? 'text-blue-500' : 'text-slate-400'}`} />;
-      case 'Zap': return <Zap className={`w-6 h-6 ${highlighted ? 'text-blue-500' : 'text-slate-400'}`} />;
-      case 'Crown': return <Crown className={`w-6 h-6 ${highlighted ? 'text-blue-500' : 'text-slate-400'}`} />;
-      default: return <Shield className="w-6 h-6 text-slate-400" />;
+      case 'Shield': return <Shield className="w-6 h-6 text-slate-700" />;
+      case 'Zap': return <Zap className="w-6 h-6 text-blue-600" />;
+      case 'Crown': return <Crown className="w-6 h-6 text-purple-600" />;
+      default: return <Rocket className="w-6 h-6 text-blue-600" />;
     }
   };
 
+  const faqs = [
+    {
+      q: "How do the 3 Free Auto-Applies work?",
+      a: "When you sign up, you instantly get 3 automated job applications completely free without entering a credit card. Pick any job opportunity, choose your resume, and our AI browser agent will fill the application for you so you can experience the magic hands-free."
+    },
+    {
+      q: "Why are there daily limits instead of unlimited applies all in one minute?",
+      a: "Our daily limits (15/day for Pro and 50/day for Accelerator) are carefully designed to protect you from being flagged or spam-filtered by employer applicant tracking systems (ATS like Greenhouse, Lever, and Workday). Pacing submissions naturally gives you up to 1,500 high-converting applications every month while guaranteeing maximum interview callback rates."
+    },
+    {
+      q: "What is 'Prepare Me' Job-Specific Interview Coaching?",
+      a: "Every time you apply or save a job, our AI analyzes the exact job description and your real resume evidence. It predicts the highest-probability interview questions, provides STAR-method answer structures rooted in your true career facts, and highlights key risk points so you enter interviews 100% prepared."
+    },
+    {
+      q: "Can I cancel or change my plan anytime?",
+      a: "Yes! There are zero long-term contracts. You can cancel, upgrade, or downgrade anytime directly from your billing dashboard with 1 click. If you cancel, your benefits stay active until the end of your billing cycle."
+    },
+    {
+      q: "What payment methods do you accept?",
+      a: "We accept all major credit cards, debit cards, Apple Pay, Google Pay, and localized payment methods securely processed by Dodo Payments."
+    }
+  ];
+
   return (
-    <main className="min-h-screen bg-white">
+    <main className="min-h-screen bg-[#FDFDFE]">
       <Navbar isDark={true} />
 
-      <section className="pt-40 pb-24 relative overflow-hidden">
-        {/* Background Decor */}
-        <div className="absolute top-0 left-1/2 -translate-x-1/2 w-full max-w-6xl h-full bg-[radial-gradient(circle_at_50%_50%,rgba(59,130,246,0.03),transparent_70%)] pointer-events-none" />
+      {/* Hero Header */}
+      <section className="pt-36 sm:pt-40 pb-16 relative overflow-hidden">
+        {/* Ambient background glows */}
+        <div className="absolute top-12 left-1/2 -translate-x-1/2 w-full max-w-6xl h-[450px] bg-[radial-gradient(circle_at_50%_40%,rgba(59,130,246,0.08),transparent_70%)] pointer-events-none" />
+        <div className="absolute top-36 -right-20 w-96 h-96 bg-purple-200/40 rounded-full blur-[100px] pointer-events-none" />
+        <div className="absolute top-36 -left-20 w-96 h-96 bg-blue-200/40 rounded-full blur-[100px] pointer-events-none" />
 
-        <div className="max-w-7xl mx-auto px-4 sm:px-8 lg:px-16 relative z-10">
-          <div className="text-center max-w-3xl mx-auto mb-20">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 relative z-10">
+          <div className="text-center max-w-3xl mx-auto mb-16">
             <motion.div
               initial={{ opacity: 0, scale: 0.9 }}
               animate={{ opacity: 1, scale: 1 }}
-              className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full border border-blue-100 bg-blue-50 text-blue-600 mb-6"
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-full border border-blue-200/70 bg-blue-50/80 text-blue-700 mb-6 shadow-sm"
             >
-              <Rocket className="w-3.5 h-3.5" />
-              <span className="text-[10px] font-black uppercase tracking-widest">Simple Pricing</span>
+              <Sparkles className="w-4 h-4 text-blue-600" />
+              <span className="text-xs font-black uppercase tracking-wider">Simple, Transparent Pricing</span>
             </motion.div>
-            <h1 className="text-4xl sm:text-5xl md:text-6xl font-black tracking-tight text-slate-900 mb-6">
-              Invest in your <span className="text-blue-600">Future.</span>
+
+            <h1 className="text-4xl sm:text-5xl md:text-6xl font-black tracking-tight text-slate-900 mb-6 leading-tight">
+              Pick Your Plan. <br className="hidden sm:inline" />
+              <span className="text-transparent bg-clip-text bg-gradient-to-r from-blue-600 via-indigo-600 to-purple-600">
+                Land Your Dream Job.
+              </span>
             </h1>
-            <p className="text-lg text-slate-500 font-medium leading-relaxed">
-              Choose the plan that fits your career goals. Whether you're just starting out or targeting executive roles, we've got you covered.
+
+            <p className="text-base sm:text-lg text-slate-600 font-medium leading-relaxed max-w-2xl mx-auto">
+              No hidden fees, no confusing credits, and no tricky traps. Start for free with 3 automated applies, or upgrade to land interviews on autopilot.
             </p>
-          </div>
 
-          <div className="grid md:grid-cols-3 gap-8 items-start">
-            {PLANS.map((plan, i) => (
-              <motion.div
-                key={plan.name}
-                initial={{ opacity: 0, y: 30 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ delay: i * 0.1 }}
-                className={`relative p-8 md:p-10 rounded-[3rem] bg-white border transition-all duration-500 group ${plan.highlighted
-                    ? 'border-blue-200 shadow-2xl shadow-blue-600/10 md:scale-105 z-20'
-                    : 'border-slate-100 shadow-xl shadow-slate-200/50 hover:border-blue-100'
-                  }`}
-              >
-                {plan.highlighted && (
-                  <div className="absolute top-0 left-1/2 -translate-x-1/2 -translate-y-1/2 px-4 py-1.5 rounded-full bg-blue-600 text-white text-[10px] font-black uppercase tracking-widest shadow-lg">
-                    Most Popular
-                  </div>
-                )}
-
-                <div className="mb-8">
-                  <div className="w-14 h-14 rounded-2xl bg-slate-50 flex items-center justify-center mb-6 group-hover:bg-blue-50 transition-colors">
-                    {getIcon(plan.iconName, plan.highlighted)}
-                  </div>
-                  <h3 className="text-2xl font-black text-slate-900 mb-2">{plan.name}</h3>
-                  <p className="text-sm text-slate-500 font-medium">{plan.description}</p>
-                </div>
-
-                <div className="mb-10 flex items-baseline gap-1">
-                  <span className="text-4xl font-black text-slate-900">${plan.price}</span>
-                  <span className="text-slate-400 font-bold text-sm">/month</span>
-                </div>
-
-                <div className="space-y-4 mb-12">
-                  {plan.features.map((feature, idx) => (
-                    <div key={idx} className="flex items-center gap-3">
-                      <div className="w-5 h-5 rounded-full bg-blue-50 flex items-center justify-center shrink-0">
-                        <Check className="w-3 h-3 text-blue-600" />
-                      </div>
-                      <span className="text-sm text-slate-600 font-medium">{feature}</span>
-                    </div>
-                  ))}
-                </div>
-
-                <button
-                  onClick={() => handlePlanClick(plan)}
-                  disabled={isLoading}
-                  className={`w-full py-5 rounded-2xl font-black text-center transition-all block disabled:opacity-50 ${plan.highlighted
-                      ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/30 hover:bg-blue-700 hover:-translate-y-1'
-                      : 'bg-slate-50 text-slate-900 hover:bg-slate-100'
-                    }`}
-                >
-                  {isLoading ? "Processing..." : plan.cta}
-                </button>
-              </motion.div>
-            ))}
-          </div>
-
-
-          {/* FAQ Link / Help */}
-          <div className="mt-20 text-center">
-            <div className="glass p-6 sm:p-8 rounded-[2.5rem] inline-flex flex-col md:flex-row items-center gap-6 sm:gap-8 max-w-4xl mx-auto">
-              <div className="flex -space-x-4">
-                {[1, 2, 3, 4].map(i => (
-                  <div key={i} className="w-10 h-10 sm:w-12 sm:h-12 rounded-full border-4 border-white bg-slate-200" />
-                ))}
+            {/* Trust Highlights */}
+            <div className="mt-8 flex flex-wrap items-center justify-center gap-6 text-xs sm:text-sm font-semibold text-slate-500">
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                <span>Zero credit card required to start</span>
               </div>
-              <div className="text-center md:text-left">
-                <p className="text-slate-900 font-bold text-base sm:text-lg">Need a custom plan for your team?</p>
-                <p className="text-slate-500 text-xs sm:text-sm font-medium mt-1">Join top companies hiring through JobVanta.</p>
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                <span>Cancel anytime in 1 tap</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                <span>High-converting ATS pacing</span>
+              </div>
+            </div>
+          </div>
+
+          {/* Pricing Cards Grid */}
+          <div className="grid md:grid-cols-3 gap-8 items-stretch max-w-6xl mx-auto">
+            {PLANS.map((plan, i) => {
+              const isCurrent = currentTier === plan.id;
+              const isPro = plan.id === 'pro';
+              const isAccelerator = plan.id === 'unlimited';
+
+              return (
+                <motion.div
+                  key={plan.name}
+                  initial={{ opacity: 0, y: 30 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ delay: i * 0.1 }}
+                  className={`relative p-8 sm:p-9 rounded-[36px] bg-white flex flex-col justify-between transition-all duration-300 ${
+                    plan.highlighted
+                      ? 'border-2 border-blue-600 shadow-2xl shadow-blue-600/15 md:-translate-y-2 z-20'
+                      : 'border border-slate-200/80 shadow-xl shadow-slate-100/70 hover:border-slate-300'
+                  }`}
+                >
+                  {/* Top Popular or Special Badge */}
+                  {plan.highlighted && (
+                    <div className="absolute -top-3.5 left-1/2 -translate-x-1/2 px-4 py-1.5 rounded-full bg-gradient-to-r from-blue-600 to-indigo-600 text-white text-[11px] font-black uppercase tracking-wider shadow-lg flex items-center gap-1.5">
+                      <Flame className="w-3.5 h-3.5 fill-white text-white" />
+                      <span>Most Popular</span>
+                    </div>
+                  )}
+
+                  {isAccelerator && (
+                    <div className="absolute -top-3.5 left-1/2 -translate-x-1/2 px-4 py-1.5 rounded-full bg-gradient-to-r from-purple-600 to-pink-600 text-white text-[11px] font-black uppercase tracking-wider shadow-lg flex items-center gap-1.5">
+                      <Crown className="w-3.5 h-3.5 fill-white text-white" />
+                      <span>Maximum Velocity</span>
+                    </div>
+                  )}
+
+                  <div>
+                    {/* Icon and Title */}
+                    <div className="flex items-center justify-between mb-6">
+                      <div className={`w-14 h-14 rounded-2xl flex items-center justify-center ${
+                        isAccelerator 
+                          ? 'bg-purple-50 border border-purple-100' 
+                          : isPro 
+                          ? 'bg-blue-50 border border-blue-100' 
+                          : 'bg-slate-100 border border-slate-200/60'
+                      }`}>
+                        {getIcon(plan.iconName)}
+                      </div>
+
+                      {isCurrent && (
+                        <span className="px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-black uppercase tracking-wider">
+                          Your Active Plan
+                        </span>
+                      )}
+                    </div>
+
+                    <h3 className="text-2xl font-black text-slate-900 tracking-tight mb-2">
+                      {plan.name}
+                    </h3>
+                    <p className="text-xs sm:text-sm text-slate-500 font-medium min-h-[40px] leading-relaxed mb-6">
+                      {plan.description}
+                    </p>
+
+                    {/* Price Block */}
+                    <div className="mb-8 pb-6 border-b border-slate-100 flex items-baseline gap-1.5">
+                      <span className="text-4xl sm:text-5xl font-black text-slate-900 tracking-tight">
+                        ${plan.price}
+                      </span>
+                      <span className="text-slate-400 font-bold text-sm">
+                        {plan.price === '0' ? "free forever" : "/month"}
+                      </span>
+                    </div>
+
+                    {/* Key Limits Callout Box */}
+                    <div className="mb-6 p-4 rounded-2xl bg-slate-50/80 border border-slate-100 space-y-2">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-bold text-slate-500">Resumes / CVs:</span>
+                        <span className="font-black text-slate-900">
+                          {isAccelerator ? "Unlimited" : isPro ? "Up to 5 Resumes" : "1 Master Resume"}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-bold text-slate-500">AI Auto-Applies:</span>
+                        <span className={`font-black ${isPro || isAccelerator ? "text-blue-600" : "text-slate-900"}`}>
+                          {isAccelerator ? "50 / day (~1,500/mo)" : isPro ? "15 / day (~450/mo)" : "3 Free Trial Applies"}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-bold text-slate-500">Interview Coach:</span>
+                        <span className="font-black text-slate-900">
+                          {isAccelerator ? "Full + Voice Coach" : isPro ? "Full Job-Specific Q&A" : "1 Practice Session"}
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Features List */}
+                    <div className="space-y-3 mb-8">
+                      <p className="text-[11px] font-black uppercase tracking-wider text-slate-400">
+                        What's Included:
+                      </p>
+                      {plan.features.map((feature, idx) => (
+                        <div key={idx} className="flex items-start gap-3">
+                          <div className="w-5 h-5 rounded-full bg-emerald-50 border border-emerald-200/70 flex items-center justify-center shrink-0 mt-0.5">
+                            <Check className="w-3.5 h-3.5 text-emerald-600" />
+                          </div>
+                          <span className="text-xs sm:text-sm font-semibold text-slate-700 leading-snug">
+                            {feature}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Action CTA Button */}
+                  <div>
+                    {isCurrent ? (
+                      <Link
+                        href="/dashboard/billing"
+                        className="w-full py-4 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-black text-sm text-center block transition-all"
+                      >
+                        Manage in Billing
+                      </Link>
+                    ) : (
+                      <button
+                        onClick={() => handlePlanClick(plan)}
+                        disabled={isLoading}
+                        className={`w-full py-4 rounded-2xl font-black text-sm text-center transition-all flex items-center justify-center gap-2 active:scale-95 disabled:opacity-50 ${
+                          plan.highlighted
+                            ? 'bg-blue-600 hover:bg-blue-700 text-white shadow-xl shadow-blue-600/25'
+                            : isAccelerator
+                            ? 'bg-gradient-to-r from-purple-600 to-pink-600 hover:from-purple-700 hover:to-pink-700 text-white shadow-xl shadow-purple-600/25'
+                            : 'bg-slate-900 hover:bg-slate-800 text-white'
+                        }`}
+                      >
+                        <span>{isLoading ? "Processing..." : plan.cta}</span>
+                        <ArrowRight className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+                </motion.div>
+              );
+            })}
+          </div>
+
+          {/* Simple Feature Comparison Matrix */}
+          <div className="mt-24 max-w-4xl mx-auto">
+            <div className="text-center mb-12">
+              <h2 className="text-2xl sm:text-3xl font-black text-slate-900 tracking-tight">
+                Compare Plan Capabilities
+              </h2>
+              <p className="text-slate-500 font-medium text-sm mt-1">
+                Everything you need to know at a glance. Simple, straightforward, and zero confusion.
+              </p>
+            </div>
+
+            <div className="bg-white rounded-[32px] border border-slate-200/80 shadow-xl shadow-slate-100/60 overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-100 bg-slate-50/50">
+                      <th className="py-4 px-6 text-xs font-black uppercase tracking-wider text-slate-500">Feature</th>
+                      <th className="py-4 px-6 text-xs font-black uppercase tracking-wider text-slate-600 text-center">Starter</th>
+                      <th className="py-4 px-6 text-xs font-black uppercase tracking-wider text-blue-600 text-center">Pro ($19)</th>
+                      <th className="py-4 px-6 text-xs font-black uppercase tracking-wider text-purple-600 text-center">Accelerator ($49)</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 text-sm font-semibold text-slate-700">
+                    <tr>
+                      <td className="py-4 px-6 font-bold text-slate-900">Resumes / CVs Allowed</td>
+                      <td className="py-4 px-6 text-center text-slate-600">1 Master Resume</td>
+                      <td className="py-4 px-6 text-center font-bold text-blue-600">5 Resumes</td>
+                      <td className="py-4 px-6 text-center font-bold text-purple-600">Unlimited</td>
+                    </tr>
+                    <tr>
+                      <td className="py-4 px-6 font-bold text-slate-900">AI 1-Tap Auto-Applies</td>
+                      <td className="py-4 px-6 text-center text-slate-600">3 Total (Free Trial)</td>
+                      <td className="py-4 px-6 text-center font-bold text-blue-600">15 / Day (~450/mo)</td>
+                      <td className="py-4 px-6 text-center font-bold text-purple-600">50 / Day (~1,500/mo)</td>
+                    </tr>
+                    <tr>
+                      <td className="py-4 px-6 font-bold text-slate-900">Verified Job Searches</td>
+                      <td className="py-4 px-6 text-center text-emerald-600">Unlimited</td>
+                      <td className="py-4 px-6 text-center text-emerald-600">Unlimited</td>
+                      <td className="py-4 px-6 text-center text-emerald-600">Unlimited</td>
+                    </tr>
+                    <tr>
+                      <td className="py-4 px-6 font-bold text-slate-900">Interview Coach (Prepare Me)</td>
+                      <td className="py-4 px-6 text-center text-slate-600">1 Session</td>
+                      <td className="py-4 px-6 text-center font-bold text-blue-600">Full Access</td>
+                      <td className="py-4 px-6 text-center font-bold text-purple-600">Full + Voice Simulator</td>
+                    </tr>
+                    <tr>
+                      <td className="py-4 px-6 font-bold text-slate-900">Truth Lock Verification</td>
+                      <td className="py-4 px-6 text-center text-emerald-600"><Check className="w-5 h-5 mx-auto text-emerald-600" /></td>
+                      <td className="py-4 px-6 text-center text-emerald-600"><Check className="w-5 h-5 mx-auto text-emerald-600" /></td>
+                      <td className="py-4 px-6 text-center text-emerald-600"><Check className="w-5 h-5 mx-auto text-emerald-600" /></td>
+                    </tr>
+                    <tr>
+                      <td className="py-4 px-6 font-bold text-slate-900">5-Minute Pre-Interview Refresh</td>
+                      <td className="py-4 px-6 text-center text-slate-300">—</td>
+                      <td className="py-4 px-6 text-center text-emerald-600"><Check className="w-5 h-5 mx-auto text-emerald-600" /></td>
+                      <td className="py-4 px-6 text-center text-emerald-600"><Check className="w-5 h-5 mx-auto text-emerald-600" /></td>
+                    </tr>
+                    <tr>
+                      <td className="py-4 px-6 font-bold text-slate-900">VIP Form Concierge</td>
+                      <td className="py-4 px-6 text-center text-slate-300">—</td>
+                      <td className="py-4 px-6 text-center text-slate-300">—</td>
+                      <td className="py-4 px-6 text-center text-purple-600"><Check className="w-5 h-5 mx-auto text-purple-600" /></td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          {/* Frequently Asked Questions */}
+          <div className="mt-24 max-w-3xl mx-auto">
+            <div className="text-center mb-12">
+              <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-slate-100 text-slate-600 text-xs font-black uppercase tracking-wider mb-3">
+                <HelpCircle className="w-3.5 h-3.5" />
+                <span>Common Questions</span>
+              </div>
+              <h2 className="text-2xl sm:text-3xl font-black text-slate-900 tracking-tight">
+                Frequently Asked Questions
+              </h2>
+            </div>
+
+            <div className="space-y-4">
+              {faqs.map((faq, idx) => {
+                const isOpen = activeFaq === idx;
+                return (
+                  <div
+                    key={idx}
+                    className="rounded-2xl border border-slate-200/80 bg-white overflow-hidden transition-all shadow-sm"
+                  >
+                    <button
+                      onClick={() => setActiveFaq(isOpen ? null : idx)}
+                      className="w-full p-5 text-left flex items-center justify-between gap-4 font-black text-slate-900 text-sm sm:text-base hover:text-blue-600 transition-colors"
+                    >
+                      <span>{faq.q}</span>
+                      <ChevronDown className={`w-5 h-5 text-slate-400 shrink-0 transition-transform duration-200 ${isOpen ? 'rotate-180 text-blue-600' : ''}`} />
+                    </button>
+                    <AnimatePresence>
+                      {isOpen && (
+                        <motion.div
+                          initial={{ height: 0, opacity: 0 }}
+                          animate={{ height: "auto", opacity: 1 }}
+                          exit={{ height: 0, opacity: 0 }}
+                          transition={{ duration: 0.2 }}
+                          className="px-5 pb-5 text-slate-600 font-medium text-xs sm:text-sm leading-relaxed"
+                        >
+                          {faq.a}
+                        </motion.div>
+                      )}
+                    </AnimatePresence>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Bottom Help Banner */}
+          <div className="mt-20 text-center">
+            <div className="p-8 rounded-[36px] bg-slate-950 text-white max-w-4xl mx-auto flex flex-col md:flex-row items-center justify-between gap-6 shadow-2xl">
+              <div className="text-center md:text-left space-y-1">
+                <h3 className="text-xl font-black text-white">Have questions about which plan is right for you?</h3>
+                <p className="text-slate-400 text-xs sm:text-sm font-medium">Our career team is here to help you choose the best roadmap for your goals.</p>
               </div>
               <Link
                 href="/contact"
-                className="w-full md:w-auto px-8 py-4 rounded-2xl bg-slate-900 text-white font-bold hover:bg-slate-800 transition-colors shrink-0"
+                className="px-8 py-4 rounded-2xl bg-white text-slate-900 font-black text-sm hover:bg-slate-100 transition-all shrink-0 active:scale-95"
               >
-                Contact Sales
+                Talk to Support
               </Link>
             </div>
           </div>

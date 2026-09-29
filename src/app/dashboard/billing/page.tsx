@@ -9,7 +9,6 @@ import {
   Zap, 
   Crown, 
   Shield, 
-  AlertCircle, 
   ArrowUpRight, 
   RefreshCw, 
   Calendar, 
@@ -18,19 +17,21 @@ import {
   ExternalLink,
   Loader2,
   CheckCircle2,
-  HelpCircle,
-  Clock
+  Clock,
+  MessageSquareCheck,
+  Flame,
+  HelpCircle
 } from "lucide-react";
 import DashboardLayout from "@/components/layouts/DashboardLayout";
-import { useSubscriptionStore, UserDailyUsage } from "@/store/useSubscription";
+import { useSubscriptionStore } from "@/store/useSubscription";
 import { PLANS } from "@/config/plans";
 import { toast } from "sonner";
 import UpgradeModal from "@/components/shared/UpgradeModal";
+import Link from "next/link";
 
 export default function BillingPage() {
   const { 
     status, 
-    planId, 
     currentPeriodEnd, 
     usage, 
     fetchSubscription, 
@@ -48,7 +49,8 @@ export default function BillingPage() {
 
   useEffect(() => {
     fetchSubscription();
-  }, [fetchSubscription]);
+    fetchUsage();
+  }, [fetchSubscription, fetchUsage]);
 
   const handleRefresh = async () => {
     setIsRefreshing(true);
@@ -68,7 +70,7 @@ export default function BillingPage() {
     try {
       await openCustomerPortal();
     } catch (err: any) {
-      toast.error(err.message || "Could not open customer portal. You might not have an active billing profile.");
+      toast.error(err.message || "Could not open billing portal. You might not have an active billing profile.");
     } finally {
       setIsOpeningPortal(false);
     }
@@ -77,13 +79,15 @@ export default function BillingPage() {
   const currentTier = getPlanTier();
   const currentPlan = PLANS.find(p => p.id === currentTier) || PLANS[0];
 
+  // Resume Limits
   const resumesCreated = usage?.usage?.resumesCreated ?? 0;
   const resumesLimit = usage?.limits?.resumes ?? (currentTier === 'unlimited' ? 'unlimited' : currentTier === 'pro' ? 5 : 1);
   const resumesRemaining = usage?.usage?.resumesRemaining ?? (typeof resumesLimit === 'number' ? Math.max(0, resumesLimit - resumesCreated) : 'unlimited');
 
+  // Daily AI Apply Limits (Free: 3 trial, Pro: 15/day, Accelerator: 50/day)
   const appliesUsed = usage?.usage?.aiAppliesUsedToday ?? 0;
-  const appliesLimit = usage?.limits?.dailyAIApplies ?? (currentTier === 'unlimited' ? 'unlimited' : currentTier === 'pro' ? 25 : 2);
-  const appliesRemaining = usage?.usage?.aiAppliesRemainingToday ?? (typeof appliesLimit === 'number' ? Math.max(0, appliesLimit - appliesUsed) : 'unlimited');
+  const appliesLimit = usage?.limits?.dailyAIApplies ?? (currentTier === 'unlimited' ? 50 : currentTier === 'pro' ? 15 : 3);
+  const appliesRemaining = usage?.usage?.aiAppliesRemainingToday ?? (typeof appliesLimit === 'number' ? Math.max(0, appliesLimit - appliesUsed) : 0);
 
   const isUnlimitedPlan = currentTier === 'unlimited';
 
@@ -98,17 +102,17 @@ export default function BillingPage() {
     <DashboardLayout>
       <div className="p-4 sm:p-8 lg:p-12 max-w-7xl mx-auto space-y-12 pb-24">
         {/* Page Title Header */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 pb-6">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200/80 pb-6">
           <div>
             <div className="flex items-center gap-2 text-blue-600 mb-2">
               <CreditCard className="w-5 h-5" />
-              <span className="text-xs font-black uppercase tracking-widest">Billing & Subscription</span>
+              <span className="text-xs font-black uppercase tracking-widest">Subscription & Quotas</span>
             </div>
             <h1 className="text-3xl sm:text-4xl font-black text-slate-900 tracking-tight">
-              Manage Your <span className="text-transparent bg-clip-text bg-gradient-to-r from-blue-600 to-indigo-600">Plan & Usage</span>
+              Manage Your <span className="text-transparent bg-clip-text bg-gradient-to-r from-blue-600 via-indigo-600 to-purple-600">Plan & Usage</span>
             </h1>
             <p className="text-slate-500 text-sm sm:text-base font-medium mt-1">
-              Real-time daily usage quotas, subscription tier controls, and payment management.
+              Transparent daily limits, real-time application meters, and self-serve billing controls.
             </p>
           </div>
 
@@ -123,11 +127,11 @@ export default function BillingPage() {
         </div>
 
         {/* ========================================================================= */}
-        {/* SECTION 1: Current Plan */}
+        {/* SECTION 1: Active Plan Hero Banner */}
         {/* ========================================================================= */}
         <div className="relative overflow-hidden rounded-[36px] bg-gradient-to-br from-slate-950 via-slate-900 to-blue-950 p-8 sm:p-10 text-white shadow-2xl border border-slate-800">
           <div className="absolute top-0 right-0 w-[450px] h-[450px] bg-blue-500/10 rounded-full blur-[120px] pointer-events-none" />
-          <div className="absolute bottom-0 left-0 w-[350px] h-[350px] bg-indigo-500/10 rounded-full blur-[100px] pointer-events-none" />
+          <div className="absolute bottom-0 left-0 w-[350px] h-[350px] bg-purple-500/10 rounded-full blur-[100px] pointer-events-none" />
 
           <div className="relative z-10 space-y-8">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-6">
@@ -151,7 +155,7 @@ export default function BillingPage() {
                 <div>
                   <div className="flex items-center gap-3">
                     <span className="text-[11px] font-black uppercase tracking-[0.25em] text-blue-400">
-                      Active Subscription
+                      Active Plan
                     </span>
                     <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider ${
                       status === 'active' 
@@ -169,6 +173,7 @@ export default function BillingPage() {
                 </div>
               </div>
 
+              {/* Upgrade / Status CTA */}
               <div className="flex items-center gap-3">
                 {currentTier === 'free' ? (
                   <button
@@ -179,7 +184,7 @@ export default function BillingPage() {
                     className="px-6 py-3.5 rounded-2xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white font-black text-sm shadow-xl shadow-blue-600/30 transition-all flex items-center gap-2 active:scale-95"
                   >
                     <Sparkles className="w-4 h-4" />
-                    <span>Upgrade to Pro</span>
+                    <span>Upgrade to Pro ($19/mo)</span>
                   </button>
                 ) : currentTier === 'pro' ? (
                   <button
@@ -190,37 +195,37 @@ export default function BillingPage() {
                     className="px-6 py-3.5 rounded-2xl bg-gradient-to-r from-purple-600 to-pink-600 hover:from-purple-700 hover:to-pink-700 text-white font-black text-sm shadow-xl shadow-purple-600/30 transition-all flex items-center gap-2 active:scale-95"
                   >
                     <Crown className="w-4 h-4" />
-                    <span>Upgrade to Unlimited</span>
+                    <span>Upgrade to Accelerator ($49/mo)</span>
                   </button>
                 ) : (
                   <div className="inline-flex items-center gap-2 px-5 py-2.5 rounded-2xl bg-purple-500/20 border border-purple-500/30 text-purple-300 text-sm font-black">
                     <Crown className="w-4 h-4 text-purple-400" />
-                    <span>Highest Tier Active</span>
+                    <span>Maximum Velocity Plan Active</span>
                   </div>
                 )}
               </div>
             </div>
 
-            {/* Plan Limits Grid */}
+            {/* Quick Limit Badges */}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-4 border-t border-white/10">
               <div className="p-5 rounded-2xl bg-white/5 border border-white/10">
                 <p className="text-[10px] font-black uppercase tracking-widest text-slate-400 mb-1">Resume / CV Limit</p>
                 <p className="text-xl font-black text-white">
-                  {currentTier === 'unlimited' ? 'Unlimited Resumes' : currentTier === 'pro' ? '5 Resumes max' : '1 Resume max'}
+                  {currentTier === 'unlimited' ? 'Unlimited Resumes' : currentTier === 'pro' ? '5 Resumes' : '1 Master Resume'}
                 </p>
               </div>
 
               <div className="p-5 rounded-2xl bg-white/5 border border-white/10">
                 <p className="text-[10px] font-black uppercase tracking-widest text-slate-400 mb-1">Daily AI Applies</p>
                 <p className="text-xl font-black text-white">
-                  {currentTier === 'unlimited' ? 'Unlimited / day' : currentTier === 'pro' ? '25 Applies / day' : '2 Applies / day'}
+                  {currentTier === 'unlimited' ? '50 Applies / day' : currentTier === 'pro' ? '15 Applies / day' : '3 Free Trial Applies'}
                 </p>
               </div>
 
               <div className="p-5 rounded-2xl bg-white/5 border border-white/10">
-                <p className="text-[10px] font-black uppercase tracking-widest text-slate-400 mb-1">Prepare Me (AI Q&A)</p>
-                <p className={`text-xl font-black ${currentTier === 'free' ? 'text-rose-400' : 'text-emerald-400'}`}>
-                  {currentTier === 'free' ? 'Locked (Requires Pro)' : 'Unlocked & Active'}
+                <p className="text-[10px] font-black uppercase tracking-widest text-slate-400 mb-1">Interview Prep Coach</p>
+                <p className={`text-xl font-black ${currentTier === 'free' ? 'text-amber-400' : 'text-emerald-400'}`}>
+                  {currentTier === 'free' ? '1 Practice Session' : currentTier === 'pro' ? 'Full Job-Specific Q&A' : 'Full + Voice Simulator'}
                 </p>
               </div>
             </div>
@@ -235,27 +240,27 @@ export default function BillingPage() {
         </div>
 
         {/* ========================================================================= */}
-        {/* SECTION 2: Usage Information */}
+        {/* SECTION 2: Visual Real-Time Quota Meters */}
         {/* ========================================================================= */}
         <div className="space-y-6">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div>
               <h2 className="text-2xl font-black text-slate-900 tracking-tight flex items-center gap-3">
-                <span>Usage Information</span>
+                <span>Usage & Quota Meters</span>
                 {isUnlimitedPlan && (
                   <span className="px-3 py-1 rounded-full bg-gradient-to-r from-purple-600 to-indigo-600 text-white text-xs font-black uppercase tracking-wider shadow-md shadow-purple-500/20">
-                    Unlimited usage
+                    50 Applies / Day Fair-Use
                   </span>
                 )}
               </h2>
               <p className="text-sm font-medium text-slate-500">
-                Monitor your real-time consumption against your active plan's boundaries.
+                Monitor your real-time daily applications and workspace resume limits.
               </p>
             </div>
 
-            <div className="flex items-center gap-1.5 text-xs text-slate-400 font-bold bg-slate-50 px-3.5 py-2 rounded-xl border border-slate-100">
-              <Clock className="w-3.5 h-3.5 text-slate-400" />
-              <span>Daily limits reset every day at 00:00 UTC</span>
+            <div className="flex items-center gap-1.5 text-xs text-slate-500 font-bold bg-slate-50 px-3.5 py-2 rounded-xl border border-slate-200">
+              <Clock className="w-3.5 h-3.5 text-blue-600" />
+              <span>Daily limits reset every night at 00:00 UTC</span>
             </div>
           </div>
 
@@ -268,8 +273,8 @@ export default function BillingPage() {
                     <FileText className="w-6 h-6" />
                   </div>
                   <div>
-                    <h3 className="text-lg font-black text-slate-900">Resumes / CVs Created</h3>
-                    <p className="text-xs font-medium text-slate-500">Total documents active in your workspace</p>
+                    <h3 className="text-lg font-black text-slate-900">Resumes Created</h3>
+                    <p className="text-xs font-medium text-slate-500">Tailored documents active in your account</p>
                   </div>
                 </div>
 
@@ -283,7 +288,7 @@ export default function BillingPage() {
                   <p className="text-[11px] font-black uppercase tracking-wider text-slate-400">
                     {isUnlimitedPlan 
                       ? 'Unlimited usage' 
-                      : `${resumesRemaining} remaining`}
+                      : `${resumesRemaining} slot${resumesRemaining === 1 ? '' : 's'} available`}
                   </p>
                 </div>
               </div>
@@ -301,20 +306,20 @@ export default function BillingPage() {
                     className={`h-full rounded-full ${
                       isUnlimitedPlan 
                         ? 'bg-gradient-to-r from-purple-500 to-indigo-500' 
-                        : (resumesRemaining === 0 ? 'bg-rose-500' : 'bg-blue-600')
+                        : (resumesRemaining === 0 ? 'bg-amber-500' : 'bg-blue-600')
                     }`}
                   />
                 </div>
                 <div className="flex justify-between text-xs font-semibold text-slate-500">
                   <span>{resumesCreated} created</span>
-                  <span>{isUnlimitedPlan ? 'No maximum' : `${resumesRemaining} slots available`}</span>
+                  <span>{isUnlimitedPlan ? 'No maximum' : `${resumesRemaining} remaining`}</span>
                 </div>
               </div>
 
               {/* Notice if limit reached */}
               {!isUnlimitedPlan && resumesRemaining === 0 && (
                 <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-bold flex items-center justify-between">
-                  <span>Resume limit reached for {currentPlan.name} plan.</span>
+                  <span>Resume limit reached for {currentPlan.name}.</span>
                   <button 
                     onClick={() => {
                       setUpgradeTargetTier(currentTier === 'free' ? 'pro' : 'unlimited');
@@ -336,8 +341,14 @@ export default function BillingPage() {
                     <Send className="w-6 h-6" />
                   </div>
                   <div>
-                    <h3 className="text-lg font-black text-slate-900">AI Job Applies Today</h3>
-                    <p className="text-xs font-medium text-slate-500">Automated Browserbase agent submissions</p>
+                    <h3 className="text-lg font-black text-slate-900">
+                      {currentTier === 'free' ? "Free Trial AI Applies" : "Today's AI Job Applies"}
+                    </h3>
+                    <p className="text-xs font-medium text-slate-500">
+                      {currentTier === 'free' 
+                        ? "3 free applications to test automated apply" 
+                        : "High-quality ATS submissions with safe pacing"}
+                    </p>
                   </div>
                 </div>
 
@@ -345,13 +356,11 @@ export default function BillingPage() {
                   <p className="text-2xl font-black text-slate-900">
                     {appliesUsed}
                     <span className="text-sm text-slate-400 font-bold">
-                      {typeof appliesLimit === 'number' ? ` / ${appliesLimit}` : ' (Unlimited)'}
+                      {` / ${appliesLimit}`}
                     </span>
                   </p>
                   <p className="text-[11px] font-black uppercase tracking-wider text-slate-400">
-                    {isUnlimitedPlan 
-                      ? 'Unlimited usage' 
-                      : `${appliesRemaining} left today`}
+                    {appliesRemaining} remaining {currentTier === 'free' ? 'total' : 'today'}
                   </p>
                 </div>
               </div>
@@ -362,33 +371,37 @@ export default function BillingPage() {
                   <motion.div 
                     initial={{ width: 0 }}
                     animate={{ 
-                      width: isUnlimitedPlan 
-                        ? '100%' 
-                        : `${Math.min(100, (appliesUsed / (typeof appliesLimit === 'number' ? appliesLimit : 1)) * 100)}%` 
+                      width: `${Math.min(100, (appliesUsed / (typeof appliesLimit === 'number' ? appliesLimit : 1)) * 100)}%` 
                     }}
                     className={`h-full rounded-full ${
-                      isUnlimitedPlan 
+                      appliesRemaining === 0 
+                        ? 'bg-amber-500' 
+                        : isUnlimitedPlan 
                         ? 'bg-gradient-to-r from-purple-500 to-indigo-500' 
-                        : (appliesRemaining === 0 ? 'bg-rose-500' : 'bg-indigo-600')
+                        : 'bg-indigo-600'
                     }`}
                   />
                 </div>
                 <div className="flex justify-between text-xs font-semibold text-slate-500">
-                  <span>{appliesUsed} used today</span>
-                  <span>{isUnlimitedPlan ? 'Unlimited daily capacity' : `${appliesRemaining} remaining today`}</span>
+                  <span>{appliesUsed} used</span>
+                  <span>{appliesRemaining} remaining {currentTier === 'free' ? '' : 'today'}</span>
                 </div>
               </div>
 
               {/* Notice if limit reached */}
-              {!isUnlimitedPlan && appliesRemaining === 0 && (
+              {appliesRemaining === 0 && (
                 <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-bold flex items-center justify-between">
-                  <span>Daily apply quota reached for {currentPlan.name}.</span>
+                  <span>
+                    {currentTier === 'free' 
+                      ? "You've used your 3 free trial applications." 
+                      : "Today's apply quota reached. Resets at midnight UTC."}
+                  </span>
                   <button 
                     onClick={() => {
                       setUpgradeTargetTier(currentTier === 'free' ? 'pro' : 'unlimited');
                       setIsUpgradeModalOpen(true);
                     }}
-                    className="underline text-amber-950 font-black hover:opacity-80"
+                    className="underline text-amber-950 font-black hover:opacity-80 ml-2 shrink-0"
                   >
                     Upgrade now
                   </button>
@@ -399,14 +412,14 @@ export default function BillingPage() {
         </div>
 
         {/* ========================================================================= */}
-        {/* SECTION 3: Manage Subscription */}
+        {/* SECTION 3: Manage Subscription & Invoicing */}
         {/* ========================================================================= */}
         <div className="p-8 sm:p-10 rounded-[32px] bg-slate-50 border border-slate-200/80 shadow-sm space-y-6">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div>
-              <h2 className="text-2xl font-black text-slate-900 tracking-tight">Manage Subscription</h2>
+              <h2 className="text-2xl font-black text-slate-900 tracking-tight">Self-Serve Subscription Portal</h2>
               <p className="text-sm font-medium text-slate-500 mt-1">
-                Access payment invoices, update your payment card, or modify your subscription tier.
+                Download tax invoices, update payment methods, or modify your subscription anytime.
               </p>
             </div>
 
@@ -425,7 +438,7 @@ export default function BillingPage() {
                   ) : (
                     <>
                       <CreditCard className="w-4 h-4" />
-                      <span>Open Dodo Billing Portal</span>
+                      <span>Open Customer Portal</span>
                       <ExternalLink className="w-3.5 h-3.5 ml-0.5 text-slate-400" />
                     </>
                   )}
@@ -444,7 +457,7 @@ export default function BillingPage() {
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-4 border-t border-slate-200">
             <div className="flex items-start gap-3">
-              <CheckCircle2 className="w-5 h-5 text-emerald-500 shrink-0 mt-0.5" />
+              <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
               <div>
                 <p className="text-xs font-bold text-slate-800">Secure Invoicing via Dodo Payments</p>
                 <p className="text-xs text-slate-500">Download official tax invoices, receipts, and view payment history.</p>
@@ -452,25 +465,25 @@ export default function BillingPage() {
             </div>
 
             <div className="flex items-start gap-3">
-              <CheckCircle2 className="w-5 h-5 text-emerald-500 shrink-0 mt-0.5" />
+              <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
               <div>
-                <p className="text-xs font-bold text-slate-800">Seamless Plan Upgrades</p>
-                <p className="text-xs text-slate-500">Upgrade at any time. Prorated credits are automatically calculated.</p>
+                <p className="text-xs font-bold text-slate-800">1-Click Cancel or Switch</p>
+                <p className="text-xs text-slate-500">Zero lock-in. Cancel or switch tiers at any time without having to contact support.</p>
               </div>
             </div>
           </div>
         </div>
 
         {/* ========================================================================= */}
-        {/* SECTION 4: Available Plans */}
+        {/* SECTION 4: Available Plans Selector */}
         {/* ========================================================================= */}
         <div id="available-plans-section" className="space-y-8 pt-4">
           <div className="text-center max-w-2xl mx-auto space-y-2">
             <h2 className="text-3xl sm:text-4xl font-black text-slate-900 tracking-tight">
-              Available Plans
+              Compare & Switch Plans
             </h2>
             <p className="text-sm sm:text-base font-medium text-slate-500">
-              Select the right plan for your career velocity. Subscribe or switch tiers with one click.
+              Select the right plan for your career goals. Instantly activated with zero downtime.
             </p>
           </div>
 
@@ -483,7 +496,7 @@ export default function BillingPage() {
               return (
                 <div
                   key={plan.id}
-                  className={`relative rounded-[36px] p-8 sm:p-10 flex flex-col justify-between transition-all duration-300 ${
+                  className={`relative rounded-[36px] p-8 sm:p-9 flex flex-col justify-between transition-all duration-300 ${
                     isCurrent
                       ? 'bg-white border-2 border-blue-600 shadow-2xl shadow-blue-500/10'
                       : isPro
@@ -499,14 +512,16 @@ export default function BillingPage() {
                   )}
 
                   {!isCurrent && isPro && (
-                    <div className="absolute -top-3.5 left-1/2 -translate-x-1/2 px-4 py-1 rounded-full bg-indigo-600 text-white text-[10px] font-black uppercase tracking-widest shadow-md">
-                      Most Popular
+                    <div className="absolute -top-3.5 left-1/2 -translate-x-1/2 px-4 py-1 rounded-full bg-gradient-to-r from-blue-600 to-indigo-600 text-white text-[10px] font-black uppercase tracking-widest shadow-md flex items-center gap-1">
+                      <Flame className="w-3 h-3 fill-white" />
+                      <span>Most Popular</span>
                     </div>
                   )}
 
                   {!isCurrent && isUnlimited && (
-                    <div className="absolute -top-3.5 left-1/2 -translate-x-1/2 px-4 py-1 rounded-full bg-gradient-to-r from-purple-600 to-pink-600 text-white text-[10px] font-black uppercase tracking-widest shadow-md">
-                      Zero Limits
+                    <div className="absolute -top-3.5 left-1/2 -translate-x-1/2 px-4 py-1 rounded-full bg-gradient-to-r from-purple-600 to-pink-600 text-white text-[10px] font-black uppercase tracking-widest shadow-md flex items-center gap-1">
+                      <Crown className="w-3 h-3 fill-white" />
+                      <span>Maximum Velocity</span>
                     </div>
                   )}
 
@@ -525,15 +540,39 @@ export default function BillingPage() {
                     </div>
 
                     {/* Price */}
-                    <div className="mb-8 flex items-baseline gap-1">
+                    <div className="mb-6 pb-6 border-b border-slate-100 flex items-baseline gap-1">
                       <span className="text-4xl sm:text-5xl font-black text-slate-900">
                         ${plan.price}
                       </span>
-                      <span className="text-slate-400 font-bold text-sm">/month</span>
+                      <span className="text-slate-400 font-bold text-sm">
+                        {plan.price === '0' ? "free forever" : "/month"}
+                      </span>
+                    </div>
+
+                    {/* Key Limits Box */}
+                    <div className="mb-6 p-4 rounded-2xl bg-slate-50 border border-slate-100 space-y-2 text-xs">
+                      <div className="flex justify-between">
+                        <span className="text-slate-500 font-bold">Resumes:</span>
+                        <span className="font-black text-slate-900">
+                          {isUnlimited ? 'Unlimited' : isPro ? '5 Resumes' : '1 Resume'}
+                        </span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-slate-500 font-bold">AI Applies:</span>
+                        <span className={`font-black ${isPro || isUnlimited ? 'text-blue-600' : 'text-slate-900'}`}>
+                          {isUnlimited ? '50 / day (~1,500/mo)' : isPro ? '15 / day (~450/mo)' : '3 Free Trial Applies'}
+                        </span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-slate-500 font-bold">Interview Coach:</span>
+                        <span className="font-black text-slate-900">
+                          {isUnlimited ? 'Full + Voice Simulator' : isPro ? 'Full Access' : '1 Practice Session'}
+                        </span>
+                      </div>
                     </div>
 
                     {/* Features List */}
-                    <div className="space-y-3.5 mb-8">
+                    <div className="space-y-3 mb-8">
                       {plan.features.map((feature, idx) => (
                         <div key={idx} className="flex items-start gap-3">
                           <div className="w-5 h-5 rounded-full bg-emerald-50 border border-emerald-200/60 flex items-center justify-center shrink-0 mt-0.5">
@@ -566,7 +605,7 @@ export default function BillingPage() {
                             : 'bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 shadow-blue-600/20'
                         }`}
                       >
-                        {isLoading ? "Processing..." : `Subscribe to ${plan.name}`}
+                        {isLoading ? "Processing..." : `Upgrade to ${plan.name}`}
                       </button>
                     ) : (
                       <button

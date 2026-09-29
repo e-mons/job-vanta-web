@@ -27,7 +27,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Check plan access: Free plan cannot use Prepare Me
+    // Check plan access: Paid plans get unlimited QA preparation; Starter ($0) gets 1 Free Interview Practice Session hook
     const { data: subData } = await supabase
       .from("subscriptions")
       .select("status, plan_id")
@@ -35,7 +35,7 @@ export async function POST(req: NextRequest) {
       .maybeSingle();
 
     const isActive = subData?.status === "active" || subData?.status === "trialing";
-    const isAllowed = isActive && (
+    const isPaidTier = isActive && (
       subData?.plan_id === "pdt_0Newfu26VwAPCKJBoT8z5" ||
       subData?.plan_id === "pdt_0NewgKeXYMkBEofXpxy9Z" ||
       subData?.plan_id === "pro" ||
@@ -43,12 +43,29 @@ export async function POST(req: NextRequest) {
       subData?.plan_id === "enterprise"
     );
 
-    if (!isAllowed) {
-      return NextResponse.json({
-        error: "The Prepare Me feature (Job-Specific AI Questions & Answers) is available exclusively on Pro and Unlimited plans. Please upgrade to Pro Plan to continue.",
-        code: "PLAN_UPGRADE_REQUIRED",
-        requiredTier: "pro"
-      }, { status: 403 });
+    if (!isPaidTier) {
+      // Check if workspace already exists for this application (user can continue prepared session)
+      const { data: existingWorkspace } = await supabase
+        .from("application_qa_workspaces")
+        .select("id")
+        .eq("application_id", applicationId)
+        .maybeSingle();
+
+      if (!existingWorkspace) {
+        // Count how many total QA workspaces user has created across all applications
+        const { count: totalWorkspaces } = await supabase
+          .from("application_qa_workspaces")
+          .select("id", { count: "exact", head: true })
+          .eq("user_id", user.id);
+
+        if ((totalWorkspaces || 0) >= 1) {
+          return NextResponse.json({
+            error: "You have used your 1 Free Interview Practice Session included with the Starter plan. Upgrade to Job Hunter Pro ($19/mo) for full AI questions, answers, and interview practice across all your applications.",
+            code: "PLAN_UPGRADE_REQUIRED",
+            requiredTier: "pro",
+          }, { status: 403 });
+        }
+      }
     }
 
     const result = await prepareApplicationQA(applicationId, user.id, {

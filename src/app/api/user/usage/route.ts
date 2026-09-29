@@ -70,17 +70,28 @@ export async function GET() {
       .eq("id", "global")
       .maybeSingle();
 
-    const freeDailyApplies = quotas?.free_daily_ai_applies ?? 2;
-    const proDailyApplies = quotas?.pro_daily_ai_applies ?? 25;
+    const freeDailyApplies = quotas?.free_daily_ai_applies ?? 3;
+    const proDailyApplies = quotas?.pro_daily_ai_applies ?? 15;
+    const unlimitedDailyApplies = quotas?.unlimited_daily_ai_applies ?? 50;
     const freeMaxResumes = quotas?.free_max_resumes ?? 1;
     const proMaxResumes = quotas?.pro_max_resumes ?? 5;
     const aiKillSwitch = Boolean(quotas?.ai_kill_switch);
+
+    // Count QA preparation workspaces to track Starter free trial session hook
+    const { count: qaWorkspacesCount } = await supabase
+      .from("application_qa_workspaces")
+      .select("id", { count: "exact", head: true })
+      .eq("user_id", user.id);
+
+    const freeQAUsed = qaWorkspacesCount || 0;
+    const freeQAMax = 1;
+    const freeQARemaining = Math.max(0, freeQAMax - freeQAUsed);
 
     // 5. Compute limits and remaining quotas according to dynamic quotas
     if (planTier === "unlimited") {
       return NextResponse.json({
         planTier: "unlimited",
-        planName: "Unlimited",
+        planName: "Career Accelerator",
         subscription: {
           status,
           planId,
@@ -89,20 +100,24 @@ export async function GET() {
         },
         limits: {
           resumes: "unlimited",
-          dailyAIApplies: "unlimited",
+          dailyAIApplies: unlimitedDailyApplies,
           prepareMe: true,
+          freeInterviewSessions: "unlimited",
         },
         usage: {
           resumesCreated: currentResumes,
           resumesRemaining: "unlimited",
           aiAppliesUsedToday,
-          aiAppliesRemainingToday: "unlimited",
+          aiAppliesRemainingToday: Math.max(0, unlimitedDailyApplies - aiAppliesUsedToday),
+          freeInterviewSessionsUsed: freeQAUsed,
+          freeInterviewSessionsRemaining: "unlimited",
           isUnlimited: true,
         },
         quotas: {
           aiKillSwitch,
           freeDailyApplies,
           proDailyApplies,
+          unlimitedDailyApplies,
           freeMaxResumes,
           proMaxResumes,
         },
@@ -114,7 +129,7 @@ export async function GET() {
       const dailyAppliesLimit = proDailyApplies;
       return NextResponse.json({
         planTier: "pro",
-        planName: "Pro",
+        planName: "Job Hunter Pro",
         subscription: {
           status,
           planId,
@@ -125,12 +140,15 @@ export async function GET() {
           resumes: resumesLimit,
           dailyAIApplies: dailyAppliesLimit,
           prepareMe: true,
+          freeInterviewSessions: "unlimited",
         },
         usage: {
           resumesCreated: currentResumes,
           resumesRemaining: Math.max(0, resumesLimit - currentResumes),
           aiAppliesUsedToday,
           aiAppliesRemainingToday: Math.max(0, dailyAppliesLimit - aiAppliesUsedToday),
+          freeInterviewSessionsUsed: freeQAUsed,
+          freeInterviewSessionsRemaining: "unlimited",
           isUnlimited: false,
         },
         quotas: {
@@ -143,12 +161,12 @@ export async function GET() {
       });
     }
 
-    // Free tier defaults derived from dynamic system_quotas
+    // Free tier defaults derived from dynamic system_quotas with 1 Free Interview Practice hook
     const resumesLimit = freeMaxResumes;
     const dailyAppliesLimit = freeDailyApplies;
     return NextResponse.json({
       planTier: "free",
-      planName: "Free",
+      planName: "Starter",
       subscription: {
         status: status === "none" ? "free" : status,
         planId: null,
@@ -158,13 +176,16 @@ export async function GET() {
       limits: {
         resumes: resumesLimit,
         dailyAIApplies: dailyAppliesLimit,
-        prepareMe: false,
+        prepareMe: freeQARemaining > 0,
+        freeInterviewSessions: freeQAMax,
       },
       usage: {
         resumesCreated: currentResumes,
         resumesRemaining: Math.max(0, resumesLimit - currentResumes),
         aiAppliesUsedToday,
         aiAppliesRemainingToday: Math.max(0, dailyAppliesLimit - aiAppliesUsedToday),
+        freeInterviewSessionsUsed: freeQAUsed,
+        freeInterviewSessionsRemaining: freeQARemaining,
         isUnlimited: false,
       },
       quotas: {

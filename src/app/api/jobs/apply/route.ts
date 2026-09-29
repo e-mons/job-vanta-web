@@ -151,27 +151,45 @@ export async function POST(req: NextRequest) {
         }, { status: 403 });
       }
 
-      // Check 2: Daily AI Apply limits
+      // Check 2: Daily AI Apply limits (Dynamic system_quotas with safe fallbacks)
+      const { data: quotas } = await supabase
+        .from("system_quotas")
+        .select("free_daily_ai_applies, pro_daily_ai_applies, unlimited_daily_ai_applies")
+        .eq("id", "global")
+        .maybeSingle();
+
+      const freeMaxApplies = quotas?.free_daily_ai_applies ?? 3;
+      const proMaxApplies = quotas?.pro_daily_ai_applies ?? 15;
+      const unlimitedMaxApplies = quotas?.unlimited_daily_ai_applies ?? 50;
+
       const today = new Date().toISOString().split("T")[0];
       const usageDateStr = subData?.daily_usage_date ? String(subData.daily_usage_date).split("T")[0] : null;
       const appliesUsedToday = (usageDateStr === today && typeof subData?.daily_ai_applies_count === "number")
         ? subData.daily_ai_applies_count
         : 0;
 
-      if (tier === "free" && appliesUsedToday >= 2) {
+      if (tier === "free" && appliesUsedToday >= freeMaxApplies) {
         return NextResponse.json({
-          error: "You have reached your daily limit of 2 AI applications on the Free plan. Please upgrade to Pro Plan for 25 applications per day!",
+          error: "You have used your 3 free trial AI applications! Upgrade to Job Hunter Pro ($19/mo) for 15 applications every day.",
           code: "DAILY_LIMIT_EXCEEDED",
           requiredTier: "pro"
         }, { status: 403 });
       }
 
-      if (tier === "pro" && appliesUsedToday >= 25) {
+      if (tier === "pro" && appliesUsedToday >= proMaxApplies) {
         return NextResponse.json({
-          error: "You have reached your daily limit of 25 AI applications on the Pro plan. Please upgrade to Unlimited Plan for unlimited applications!",
+          error: "You have reached your daily limit of 15 AI applications on the Pro plan. Upgrade to Career Accelerator ($49/mo) for 50 applications per day!",
           code: "DAILY_LIMIT_EXCEEDED",
           requiredTier: "unlimited"
         }, { status: 403 });
+      }
+
+      if (tier === "unlimited" && appliesUsedToday >= unlimitedMaxApplies) {
+        return NextResponse.json({
+          error: "You have reached your daily fair-use limit of 50 AI applications. Your quota will reset tonight at midnight!",
+          code: "DAILY_LIMIT_EXCEEDED",
+          requiredTier: "unlimited"
+        }, { status: 429 });
       }
 
       // Check 3: Idempotency & Duplicate Protection

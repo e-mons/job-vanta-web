@@ -1,32 +1,35 @@
 "use client";
 
-import { useEffect, useState, Suspense, useCallback, useMemo } from "react";
+import { useEffect, useState, Suspense, useCallback, useMemo, useRef } from "react";
 import Link from "next/link";
 import { motion, AnimatePresence } from "framer-motion";
 import { 
   Briefcase, 
   Search as SearchIcon, 
   Sparkles, 
-  ArrowLeft, 
-  Filter, 
   Loader2, 
   MapPin, 
   Globe, 
   ChevronDown,
   RefreshCw,
-  SlidersHorizontal,
   Flame,
   CheckCircle2,
-  AlertTriangle
+  AlertTriangle,
+  ArrowRight,
+  FileText,
+  X,
+  Check,
+  Plus,
+  SlidersHorizontal,
+  ExternalLink,
+  RotateCcw
 } from "lucide-react";
 import JobCard from "@/components/jobs/JobCard";
-import ResumeSelector from "@/components/jobs/ResumeSelector";
-import PlatformSelectorCards from "@/components/jobs/PlatformSelectorCards";
 import ResumeCompletenessSidebar from "@/components/jobs/ResumeCompletenessSidebar";
 import ApplyModal from "@/components/jobs/ApplyModal";
 import MissingFieldsModal from "@/components/jobs/MissingFieldsModal";
 import { Skeleton } from "@/components/ui/Skeleton";
-import { useJobStore, Job } from "@/store/useJobStore";
+import { useJobStore, Job, JobPlatform } from "@/store/useJobStore";
 import { useResumeStore, UserResume } from "@/store/useResumeStore";
 import { createClient } from "@/utils/supabase/client";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -36,6 +39,26 @@ import { useSubscriptionStore } from "@/store/useSubscription";
 import UpgradeModal from "@/components/shared/UpgradeModal";
 import { FormFieldDefinition } from "@/services/automation/browserbaseService";
 
+const ALL_PLATFORMS: { id: JobPlatform; name: string }[] = [
+  { id: "greenhouse", name: "Greenhouse" },
+  { id: "lever", name: "Lever" },
+  { id: "workable", name: "Workable" },
+  { id: "wellfound", name: "Wellfound" },
+];
+
+function computeResumeScore(resume: UserResume | null): number {
+  if (!resume || !resume.content) return 0;
+  const c = resume.content;
+  let score = 0;
+  if (c.personalInfo?.fullName && c.personalInfo?.email && (c.personalInfo?.phone || c.personalInfo?.location)) score += 20;
+  if (c.personalInfo?.summary && c.personalInfo.summary.length >= 30) score += 15;
+  if (Array.isArray(c.experience) && c.experience.length >= 1) score += 25;
+  if (Array.isArray(c.skills) && c.skills.length >= 3) score += 15;
+  if (Array.isArray(c.education) && c.education.length >= 1) score += 15;
+  if ((Array.isArray(c.projects) && c.projects.length > 0) || (Array.isArray(c.certifications) && c.certifications.length > 0)) score += 10;
+  return score;
+}
+
 function JobsPageContent() {
   const { 
     searchResults, 
@@ -43,27 +66,36 @@ function JobsPageContent() {
     error, 
     fetchSavedJobs, 
     searchByResume, 
+    searchJobs,
     reset: resetJobs,
-    setSelectedJob,
-    selectedJob,
     selectedPlatforms,
+    setSelectedPlatforms,
+    togglePlatform,
     hasSearched,
-    setHasSearched
   } = useJobStore();
   const { userResumes, fetchUserResumes } = useResumeStore();
   const { getPlanTier } = useSubscriptionStore();
   const planTier = getPlanTier();
-  const [selectedResume, setSelectedResume] = useState<UserResume | null>(null);
   const router = useRouter();
 
-  // Filter States (Optional)
-  const [filterLocation, setFilterLocation] = useState("");
-  const [filterRadius, setFilterRadius] = useState("25");
+  // Primary Search Inputs
+  const [searchInput, setSearchInput] = useState("");
+  const [locationInput, setLocationInput] = useState("");
+  const [selectedResume, setSelectedResume] = useState<UserResume | null>(null);
+
+  // Quick Filter States
   const [filterRemote, setFilterRemote] = useState(false);
   const [filterJobType, setFilterJobType] = useState("Full-time");
   const [filterExperience, setFilterExperience] = useState("Mid-level");
-  const [isFiltersExpanded, setIsFiltersExpanded] = useState(false);
-  
+  const [filterRadius, setFilterRadius] = useState("25");
+
+  // Dropdown States
+  const [isResumeDropdownOpen, setIsResumeDropdownOpen] = useState(false);
+  const [isJobTypeDropdownOpen, setIsJobTypeDropdownOpen] = useState(false);
+  const [isExperienceDropdownOpen, setIsExperienceDropdownOpen] = useState(false);
+  const [isPlatformDropdownOpen, setIsPlatformDropdownOpen] = useState(false);
+  const [isCompletenessDrawerOpen, setIsCompletenessDrawerOpen] = useState(false);
+
   // Application Tracking & Modals
   const [userApplicationsMap, setUserApplicationsMap] = useState<
     Record<string, { id: string; status: string; missingFields: FormFieldDefinition[] }>
@@ -84,6 +116,7 @@ function JobsPageContent() {
   const triggerSearchParam = searchParams.get("triggerSearch");
 
   const supabase = createClient();
+  const hasAutoSearchedRef = useRef(false);
 
   // Load user applications to reflect live status badges
   const loadUserApplications = useCallback(async () => {
@@ -191,31 +224,7 @@ function JobsPageContent() {
     return () => clearInterval(interval);
   }, [hasActiveApplications, loadUserApplications]);
 
-  // Handle auto-selection of resume from URL
-  useEffect(() => {
-    if (resumeIdParam && userResumes.length > 0 && !selectedResume) {
-      const resume = userResumes.find(r => r.id === resumeIdParam);
-      if (resume) {
-        setSelectedResume(resume);
-        if (triggerSearchParam === "true") {
-          searchByResume(
-            resume.content?.skills || [],
-            {
-              location: filterLocation,
-              radius: filterRadius,
-              isRemote: filterRemote,
-              jobType: filterJobType,
-              experienceLevel: filterExperience,
-            },
-            resume.id,
-            selectedPlatforms
-          );
-        }
-      }
-    }
-  }, [resumeIdParam, userResumes, selectedResume, triggerSearchParam, selectedPlatforms]);
-
-  // Auto-detect client location
+  // Auto-detect client location helper
   const detectUserLocation = async (): Promise<string> => {
     if (selectedResume?.content?.personalInfo?.location) {
       return selectedResume.content.personalInfo.location;
@@ -232,39 +241,96 @@ function JobsPageContent() {
     return "Remote";
   };
 
-  const handleResumeSelect = (resume: UserResume) => {
-    setSelectedResume(resume);
-  };
-
-  const handleSearchSubmit = async () => {
-    if (!selectedResume) return;
-    let locationToUse = filterLocation;
-    if (!locationToUse || locationToUse.trim().length === 0) {
-      locationToUse = await detectUserLocation();
+  // The Core Search Execution Function
+  const executeSearch = useCallback(async (
+    resumeToUse: UserResume | null = selectedResume,
+    queryStr: string = searchInput,
+    locStr: string = locationInput,
+    remoteBool: boolean = filterRemote,
+    jobTypeStr: string = filterJobType,
+    expStr: string = filterExperience
+  ) => {
+    let loc = locStr;
+    if (!loc || loc.trim().length === 0) {
+      if (!remoteBool && resumeToUse?.content?.personalInfo?.location) {
+        loc = resumeToUse.content.personalInfo.location;
+      }
     }
-    searchByResume(
-      selectedResume.content?.skills || [],
-      {
-        location: locationToUse,
-        radius: filterRadius,
-        isRemote: filterRemote,
-        jobType: filterJobType,
-        experienceLevel: filterExperience,
-      },
-      selectedResume.id,
-      selectedPlatforms
-    );
+
+    if (resumeToUse) {
+      await searchByResume(
+        resumeToUse.content?.skills || [],
+        {
+          location: loc,
+          radius: filterRadius,
+          isRemote: remoteBool,
+          jobType: jobTypeStr === "All Types" ? undefined : jobTypeStr,
+          experienceLevel: expStr === "All Levels" ? undefined : expStr,
+          query: queryStr.trim() || undefined,
+        },
+        resumeToUse.id,
+        selectedPlatforms,
+        queryStr.trim() || undefined
+      );
+    } else {
+      // Fallback keyword search if user has no resume yet
+      await searchJobs(queryStr.trim() || "Software Engineer", loc);
+    }
+  }, [selectedResume, searchInput, locationInput, filterRemote, filterJobType, filterExperience, filterRadius, selectedPlatforms, searchByResume, searchJobs]);
+
+  // Step 1: Auto-select resume as soon as userResumes loads
+  useEffect(() => {
+    if (userResumes.length > 0 && !selectedResume) {
+      const matched = resumeIdParam ? userResumes.find(r => r.id === resumeIdParam) : null;
+      const initialResume = matched || userResumes[0];
+      setSelectedResume(initialResume);
+      if (initialResume.content?.personalInfo?.location && !locationInput) {
+        setLocationInput(initialResume.content.personalInfo.location);
+      }
+    }
+  }, [userResumes, selectedResume, resumeIdParam, locationInput]);
+
+  // Step 2: Instant Auto-Feed on Mount: Search immediately once resume is available!
+  useEffect(() => {
+    if (selectedResume && !hasSearched && searchResults.length === 0 && !hasAutoSearchedRef.current) {
+      hasAutoSearchedRef.current = true;
+      executeSearch(selectedResume);
+    }
+  }, [selectedResume, hasSearched, searchResults.length, executeSearch]);
+
+  // Handle explicit form search
+  const handleSearchSubmit = (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    executeSearch();
   };
 
-  const handleResetSelection = () => {
-    setSelectedResume(null);
-    setHasSearched(false);
-    resetJobs();
+  // Switch Active Resume with 1 click & auto-refresh
+  const handleSelectResume = (resume: UserResume) => {
+    setSelectedResume(resume);
+    setIsResumeDropdownOpen(false);
+    if (resume.content?.personalInfo?.location && !locationInput) {
+      setLocationInput(resume.content.personalInfo.location);
+    }
+    executeSearch(resume);
   };
 
-  // Open the Apply Modal with choices (Manual vs AI Agent)
+  // Reset Filters
+  const handleResetFilters = () => {
+    setSearchInput("");
+    setLocationInput("");
+    setFilterRemote(false);
+    setFilterJobType("Full-time");
+    setFilterExperience("Mid-level");
+    setSelectedPlatforms(["greenhouse", "lever", "workable", "wellfound"]);
+    executeSearch(selectedResume, "", "", false, "Full-time", "Mid-level");
+  };
+
+  const { usage } = useSubscriptionStore();
+  const isFreeLimitReached = planTier === 'free' && (usage?.usage?.aiAppliesRemainingToday === 0 || (usage?.usage?.aiAppliesUsedToday ?? 0) >= 3);
+
+  // Open the Apply Modal (honoring 3 free trial applies for Free tier)
   const handleOpenApplyModal = (job: Job) => {
-    if (planTier === 'free') {
+    if (isFreeLimitReached) {
       setUpgradeTargetTier('pro');
       setIsUpgradeModalOpen(true);
       return;
@@ -284,429 +350,616 @@ function JobsPageContent() {
       setActiveMissingFields(appInfo.missingFields);
       setIsMissingFieldsModalOpen(true);
     } else if (selectedResume) {
-      // Redirect to dedicated resume view page
       router.push(`/resumes/${selectedResume.id}?applicationId=${appInfo?.id || ""}`);
     }
   };
 
-  const displayLimit = planTier === 'free' ? 25 : planTier === 'pro' ? 45 : Infinity;
-  const displayedJobs = searchResults.slice(0, displayLimit);
-  const hasHiddenJobs = (planTier !== 'unlimited' && (planTier as any) !== 'enterprise') && searchResults.length > displayLimit;
+  const resumeScore = useMemo(() => computeResumeScore(selectedResume), [selectedResume]);
+  const displayedJobs = searchResults;
 
   const handleUpgradePrompt = () => {
     setUpgradeTargetTier(planTier === 'free' ? 'pro' : 'unlimited');
     setIsUpgradeModalOpen(true);
   };
 
+  const hasActiveFilters = filterRemote || filterJobType !== "Full-time" || filterExperience !== "Mid-level" || searchInput.trim().length > 0 || locationInput.trim().length > 0 || selectedPlatforms.length < 4;
+
   return (
     <DashboardLayout>
-      <div className="p-4 sm:p-8 lg:p-10 pb-24 lg:pb-12 max-w-7xl mx-auto space-y-10">
-        {/* Header Title Area (NO stats cards) */}
-        <div className="flex flex-col md:flex-row md:items-end justify-between gap-6 pb-2 border-b border-slate-100">
+      <div className="p-4 sm:p-8 lg:p-10 pb-24 lg:pb-16 max-w-7xl mx-auto space-y-8">
+        
+        {/* Sleek Page Header */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
-            <div className="flex items-center gap-2 text-blue-600 mb-2">
-              <SearchIcon className="w-4 h-4" />
-              <span className="text-xs font-black uppercase tracking-widest">
-                AI Job Discovery & Automated Applications
+            <div className="flex items-center gap-2 text-blue-600 mb-1.5">
+              <Sparkles className="w-4 h-4 text-blue-600 animate-pulse" />
+              <span className="text-[11px] font-black uppercase tracking-widest">
+                AI Job Discovery & 1-Tap Applications
               </span>
             </div>
-            <h1 className="text-3xl sm:text-4xl font-black text-slate-900 tracking-tight">
-              {hasSearched && selectedResume ? (
-                <>Top Job Matches for <span className="text-blue-600">{selectedResume.title}</span></>
+            <h1 className="text-2xl sm:text-3xl lg:text-4xl font-black text-slate-900 tracking-tight">
+              {selectedResume ? (
+                <>Top Matches for <span className="text-blue-600">{selectedResume.title}</span></>
               ) : (
-                <>Targeted <span className="text-blue-600">Job Search</span></>
+                <>Discover Your Next <span className="text-blue-600">Career Move</span></>
               )}
             </h1>
-            <p className="text-slate-500 font-medium text-sm mt-1">
-              {hasSearched && selectedResume 
-                ? "Live verified opportunities. Apply manually or automate with our AI Agent."
-                : "Select your CV and target platforms to query verified hiring portals via Brave Search."}
+            <p className="text-slate-500 font-medium text-xs sm:text-sm mt-0.5">
+              Verified live roles indexed across Greenhouse, Lever, Workable, and Wellfound.
             </p>
           </div>
 
-          {hasSearched && (
-            <div className="flex items-center gap-3">
-              <button
-                onClick={handleSearchSubmit}
-                disabled={isLoading}
-                className="flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-blue-50 text-blue-700 hover:bg-blue-100 text-xs font-black transition-all border border-blue-200 shadow-sm"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? "animate-spin" : ""}`} />
-                <span>Refresh Jobs</span>
-              </button>
-
-              <button
-                onClick={handleResetSelection}
-                className="flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-white text-slate-700 hover:bg-slate-50 text-xs font-bold transition-all border border-slate-200 shadow-sm"
-              >
-                <ArrowLeft className="w-3.5 h-3.5" />
-                <span>Change CV / Filters</span>
-              </button>
-            </div>
+          {/* Quick Resume Score Badge Button (Opens Drawer without stealing page columns) */}
+          {selectedResume && (
+            <button
+              onClick={() => setIsCompletenessDrawerOpen(true)}
+              className="inline-flex items-center gap-3 px-4 py-2.5 rounded-2xl bg-white border border-slate-200/90 shadow-sm hover:border-blue-400 hover:shadow-md transition-all self-start sm:self-auto group cursor-pointer"
+            >
+              <div className="flex items-center gap-2">
+                <div className={`w-2.5 h-2.5 rounded-full ${resumeScore >= 80 ? "bg-emerald-500" : resumeScore >= 50 ? "bg-amber-500" : "bg-rose-500"}`} />
+                <span className="text-xs font-bold text-slate-700">Resume Strength:</span>
+                <span className="text-xs font-black text-blue-600">{resumeScore}%</span>
+              </div>
+              <span className="text-[11px] font-bold text-slate-400 group-hover:text-blue-600 transition-colors">
+                View Checklist &rarr;
+              </span>
+            </button>
           )}
         </div>
 
-        {/* Main Workspace Layout */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-          {/* Main Search & Results Column */}
-          <div className="lg:col-span-8 space-y-8">
-            <AnimatePresence mode="wait">
-              {!hasSearched ? (
-                <motion.div
-                  key="search-configuration"
-                  initial={{ opacity: 0, y: 15 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -15 }}
-                  className="space-y-8"
-                >
-                  {/* Step 1: Select Resume */}
-                  <div className="space-y-4">
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-3">
-                        <div className="p-2.5 rounded-2xl bg-blue-600 text-white shadow-lg shadow-blue-600/20">
-                          <Sparkles className="w-5 h-5" />
-                        </div>
-                        <div>
-                          <h2 className="text-xl font-black text-slate-900 flex items-center gap-2">
-                            1. Select Resume
-                            <span className="text-[10px] font-black text-blue-600 uppercase tracking-widest bg-blue-50 px-2.5 py-0.5 rounded-md border border-blue-100">
-                              Compulsory
-                            </span>
-                          </h2>
-                          <p className="text-xs text-slate-500 font-medium">
-                            Tailor queries and match scoring to your exact experience
-                          </p>
-                        </div>
-                      </div>
-                    </div>
+        {/* 🚀 THE "GOOGLE-SIMPLE" SEARCH CONSOLE (Single Unified Bar) */}
+        <div className="relative z-30">
+          <form 
+            onSubmit={handleSearchSubmit}
+            className="p-2 sm:p-2.5 rounded-3xl bg-white border border-slate-200 shadow-xl shadow-slate-200/40 space-y-2 transition-all hover:border-blue-300"
+          >
+            {/* Top Bar: Input Fields Row */}
+            <div className="flex flex-col lg:flex-row items-stretch gap-2">
+              
+              {/* Keyword / Title Input */}
+              <div className="flex-1 flex items-center gap-3 px-4 py-3 rounded-2xl bg-slate-50/70 border border-slate-100 hover:bg-white focus-within:bg-white focus-within:border-blue-500 focus-within:ring-2 focus-within:ring-blue-100 transition-all">
+                <SearchIcon className="w-5 h-5 text-slate-400 shrink-0" />
+                <input
+                  type="text"
+                  placeholder="Job title, skills, or company (e.g. React Developer)..."
+                  value={searchInput}
+                  onChange={(e) => setSearchInput(e.target.value)}
+                  className="w-full bg-transparent text-sm font-bold text-slate-800 placeholder:text-slate-400 outline-none"
+                />
+                {searchInput && (
+                  <button 
+                    type="button" 
+                    onClick={() => setSearchInput("")} 
+                    className="text-slate-400 hover:text-slate-600 p-1"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
 
-                    {userResumes.length > 0 ? (
-                      <ResumeSelector 
-                        resumes={userResumes} 
-                        onSelect={handleResumeSelect}
-                        selectedId={selectedResume?.id}
-                      />
-                    ) : (
-                      <div className="text-center py-16 bg-white rounded-3xl border-2 border-dashed border-slate-200">
-                        <Briefcase className="w-10 h-10 text-slate-300 mx-auto mb-3" />
-                        <p className="text-slate-600 font-bold mb-4 text-base">No resumes found yet</p>
-                        <Link 
+              {/* Location Input */}
+              <div className="w-full lg:w-64 flex items-center gap-3 px-4 py-3 rounded-2xl bg-slate-50/70 border border-slate-100 hover:bg-white focus-within:bg-white focus-within:border-blue-500 focus-within:ring-2 focus-within:ring-blue-100 transition-all">
+                <MapPin className="w-5 h-5 text-slate-400 shrink-0" />
+                <input
+                  type="text"
+                  placeholder="Location or Remote..."
+                  value={locationInput}
+                  onChange={(e) => setLocationInput(e.target.value)}
+                  className="w-full bg-transparent text-sm font-bold text-slate-800 placeholder:text-slate-400 outline-none"
+                />
+                {locationInput && (
+                  <button 
+                    type="button" 
+                    onClick={() => setLocationInput("")} 
+                    className="text-slate-400 hover:text-slate-600 p-1"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+
+              {/* Active Resume Selector Dropdown */}
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setIsResumeDropdownOpen(!isResumeDropdownOpen)}
+                  className="w-full lg:w-60 flex items-center justify-between gap-2 px-4 py-3 rounded-2xl bg-blue-50/70 hover:bg-blue-100/80 border border-blue-200/80 text-blue-900 transition-all font-bold text-xs cursor-pointer select-none"
+                >
+                  <div className="flex items-center gap-2 truncate">
+                    <FileText className="w-4 h-4 text-blue-600 shrink-0" />
+                    <span className="truncate">
+                      {selectedResume ? selectedResume.title : "Select Resume"}
+                    </span>
+                  </div>
+                  <ChevronDown className={`w-4 h-4 text-blue-600 shrink-0 transition-transform ${isResumeDropdownOpen ? "rotate-180" : ""}`} />
+                </button>
+
+                {/* Dropdown Menu */}
+                <AnimatePresence>
+                  {isResumeDropdownOpen && (
+                    <motion.div
+                      initial={{ opacity: 0, y: 8, scale: 0.98 }}
+                      animate={{ opacity: 1, y: 0, scale: 1 }}
+                      exit={{ opacity: 0, y: 8, scale: 0.98 }}
+                      className="absolute left-0 lg:right-0 lg:left-auto top-full mt-2 w-72 sm:w-80 bg-white rounded-2xl border border-slate-200 shadow-2xl p-2 z-50 space-y-1"
+                    >
+                      <div className="px-3 py-2 text-[10px] font-black uppercase tracking-wider text-slate-400 border-b border-slate-100">
+                        Match Jobs To Resume:
+                      </div>
+
+                      {userResumes.map((resume) => {
+                        const isCurrent = selectedResume?.id === resume.id;
+                        return (
+                          <button
+                            key={resume.id}
+                            type="button"
+                            onClick={() => handleSelectResume(resume)}
+                            className={`w-full flex items-center justify-between p-2.5 rounded-xl text-left text-xs font-bold transition-colors ${
+                              isCurrent ? "bg-blue-50 text-blue-700 font-black" : "text-slate-700 hover:bg-slate-50"
+                            }`}
+                          >
+                            <div className="flex items-center gap-2 truncate pr-2">
+                              <FileText className={`w-3.5 h-3.5 shrink-0 ${isCurrent ? "text-blue-600" : "text-slate-400"}`} />
+                              <span className="truncate">{resume.title || "Untitled Resume"}</span>
+                            </div>
+                            {isCurrent && <Check className="w-4 h-4 text-blue-600 shrink-0" />}
+                          </button>
+                        );
+                      })}
+
+                      <div className="pt-1 border-t border-slate-100 mt-1">
+                        <Link
                           href="/builder"
-                          className="inline-flex items-center gap-2 px-6 py-3 bg-blue-600 text-white font-bold rounded-2xl hover:bg-blue-700 transition-all text-sm shadow-lg shadow-blue-600/20"
+                          className="flex items-center gap-2 px-3 py-2 text-xs font-bold text-blue-600 hover:bg-blue-50 rounded-xl transition-colors"
                         >
-                          Create Your First Resume
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>Create New Resume</span>
                         </Link>
                       </div>
-                    )}
-                  </div>
-
-                  {/* Step 2: Select Target Platforms (Greenhouse, Lever, Workable, Wellfound) */}
-                  {userResumes.length > 0 && (
-                    <div className="p-6 sm:p-8 rounded-3xl bg-white border border-slate-200/80 shadow-sm space-y-4">
-                      <PlatformSelectorCards />
-                    </div>
+                    </motion.div>
                   )}
+                </AnimatePresence>
+              </div>
 
-                  {/* Step 3: Optional Search Filters */}
-                  {userResumes.length > 0 && (
-                    <div className="rounded-3xl bg-slate-50/70 border border-slate-200/80 shadow-sm overflow-hidden transition-all">
-                      <button
-                        type="button"
-                        onClick={() => setIsFiltersExpanded(!isFiltersExpanded)}
-                        className="w-full flex items-center justify-between p-6 text-left outline-none cursor-pointer focus:bg-slate-100/50 select-none group"
-                      >
-                        <div className="flex items-center gap-3">
-                          <div className="p-2.5 rounded-2xl bg-white border border-slate-200 text-slate-700 shadow-sm group-hover:scale-105 transition-transform">
-                            <SlidersHorizontal className="w-4 h-4 text-slate-600" />
-                          </div>
-                          <div>
-                            <h3 className="text-base font-black text-slate-900 flex items-center gap-2">
-                              Optional Search Filters
-                              <span className="text-[10px] font-bold text-slate-500 uppercase tracking-widest bg-slate-200/70 px-2 py-0.5 rounded-md">
-                                Optional
-                              </span>
-                            </h3>
-                            <p className="text-xs text-slate-500 font-medium">
-                              Refine location, job type, or remote preferences (or leave empty)
-                            </p>
-                          </div>
-                        </div>
-                        
-                        <div className={`p-2.5 rounded-2xl bg-white border border-slate-200 shadow-sm transition-all ${isFiltersExpanded ? 'rotate-180 text-blue-600 border-blue-200' : 'text-slate-400'}`}>
-                          <ChevronDown className="w-4 h-4" />
-                        </div>
-                      </button>
+              {/* Submit Button */}
+              <button
+                type="submit"
+                disabled={isLoading}
+                className="flex items-center justify-center gap-2 px-6 py-3.5 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white font-black text-sm shadow-md shadow-blue-600/25 transition-all hover:scale-[1.01] active:scale-[0.99] disabled:opacity-70 cursor-pointer shrink-0"
+              >
+                {isLoading ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>Searching...</span>
+                  </>
+                ) : (
+                  <>
+                    <SearchIcon className="w-4 h-4" />
+                    <span>Find Jobs</span>
+                  </>
+                )}
+              </button>
+            </div>
 
-                      <AnimatePresence initial={false}>
-                        {isFiltersExpanded && (
-                          <motion.div
-                            key="filters-drawer"
-                            initial={{ height: 0, opacity: 0 }}
-                            animate={{ height: "auto", opacity: 1 }}
-                            exit={{ height: 0, opacity: 0 }}
-                            transition={{ duration: 0.25 }}
-                            className="overflow-hidden border-t border-dashed border-slate-200 px-6 pb-6 pt-6"
-                          >
-                            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-                              {/* Location */}
-                              <div className="space-y-1.5">
-                                <label className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
-                                  <MapPin className="w-3.5 h-3.5 text-slate-400" />
-                                  Target Location
-                                </label>
-                                <input
-                                  type="text"
-                                  placeholder="e.g. San Francisco, CA or Remote"
-                                  value={filterLocation}
-                                  onChange={(e) => setFilterLocation(e.target.value)}
-                                  className="w-full px-4 py-3 rounded-2xl bg-white border border-slate-200 text-slate-900 placeholder:text-slate-400 outline-none text-sm font-medium shadow-sm focus:border-blue-500 focus:ring-2 focus:ring-blue-100 transition-all"
-                                />
-                              </div>
-
-                              {/* Job Type */}
-                              <div className="space-y-1.5">
-                                <label className="text-xs font-bold text-slate-700">
-                                  Job Type
-                                </label>
-                                <select
-                                  value={filterJobType}
-                                  onChange={(e) => setFilterJobType(e.target.value)}
-                                  className="w-full px-4 py-3 rounded-2xl bg-white border border-slate-200 text-slate-900 outline-none text-sm font-medium shadow-sm focus:border-blue-500 transition-all cursor-pointer"
-                                >
-                                  <option value="Full-time">Full-time</option>
-                                  <option value="Part-time">Part-time</option>
-                                  <option value="Contract">Contract</option>
-                                  <option value="Internship">Internship</option>
-                                </select>
-                              </div>
-
-                              {/* Experience Level */}
-                              <div className="space-y-1.5">
-                                <label className="text-xs font-bold text-slate-700">
-                                  Experience Level
-                                </label>
-                                <select
-                                  value={filterExperience}
-                                  onChange={(e) => setFilterExperience(e.target.value)}
-                                  className="w-full px-4 py-3 rounded-2xl bg-white border border-slate-200 text-slate-900 outline-none text-sm font-medium shadow-sm focus:border-blue-500 transition-all cursor-pointer"
-                                >
-                                  <option value="Entry-level">Entry-level</option>
-                                  <option value="Mid-level">Mid-level</option>
-                                  <option value="Senior-level">Senior-level</option>
-                                  <option value="Executive">Executive</option>
-                                </select>
-                              </div>
-
-                              {/* Remote Checkbox */}
-                              <div className="md:col-span-2 lg:col-span-3 pt-2">
-                                <label className="inline-flex items-center gap-3 cursor-pointer p-3.5 px-4 rounded-2xl bg-white border border-slate-200 hover:border-blue-500 shadow-sm transition-all select-none">
-                                  <input
-                                    type="checkbox"
-                                    checked={filterRemote}
-                                    onChange={(e) => setFilterRemote(e.target.checked)}
-                                    className="w-4 h-4 accent-blue-600 rounded cursor-pointer shrink-0"
-                                  />
-                                  <span className="font-bold text-slate-800 text-xs flex items-center gap-1.5">
-                                    <Globe className="w-3.5 h-3.5 text-blue-500" />
-                                    Prioritize 100% Remote Opportunities
-                                  </span>
-                                </label>
-                              </div>
-                            </div>
-                          </motion.div>
-                        )}
-                      </AnimatePresence>
-                    </div>
-                  )}
-
-                  {/* Primary Search CTA */}
-                  {userResumes.length > 0 && (
-                    <div className="pt-2">
-                      <button
-                        type="button"
-                        onClick={handleSearchSubmit}
-                        disabled={!selectedResume || isLoading}
-                        className={`w-full py-4 sm:py-5 rounded-3xl font-black text-base transition-all duration-300 flex items-center justify-center gap-3 shadow-xl ${
-                          selectedResume 
-                            ? "bg-blue-600 hover:bg-blue-700 text-white shadow-blue-600/30 hover:scale-[1.005] active:scale-[0.99] cursor-pointer" 
-                            : "bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed"
-                        }`}
-                      >
-                        {isLoading ? (
-                          <div className="flex items-center gap-2">
-                            <Loader2 className="w-5 h-5 animate-spin" />
-                            <span>Searching Greenhouse, Lever, Workable & Wellfound...</span>
-                          </div>
-                        ) : (
-                          <>
-                            <Sparkles className="w-5 h-5" />
-                            <span>Search Matching Jobs Across Platforms</span>
-                          </>
-                        )}
-                      </button>
-                      {!selectedResume && (
-                        <p className="text-center text-rose-500 font-bold text-xs mt-3">
-                          ⚠️ Please select a resume above to launch your search!
-                        </p>
-                      )}
-                    </div>
-                  )}
-                </motion.div>
-              ) : (
-                /* Results View: Top Job Matches List */
-                <motion.div
-                  key="results-active-view"
-                  initial={{ opacity: 0, y: 15 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  className="space-y-8"
+            {/* Bottom Bar: 1-Click Quick Filter Pills */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 px-1 border-t border-slate-100/80">
+              
+              <div className="flex flex-wrap items-center gap-2">
+                
+                {/* Remote Only 1-Click Toggle */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextVal = !filterRemote;
+                    setFilterRemote(nextVal);
+                    executeSearch(selectedResume, searchInput, locationInput, nextVal, filterJobType, filterExperience);
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer select-none border ${
+                    filterRemote 
+                      ? "bg-blue-600 text-white border-blue-600 shadow-sm shadow-blue-600/20" 
+                      : "bg-white text-slate-600 border-slate-200 hover:border-slate-300 hover:bg-slate-50"
+                  }`}
                 >
-                  {/* Results Header Bar */}
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-5 rounded-3xl bg-white border border-slate-200 shadow-sm">
-                    <div className="flex items-center gap-3">
-                      <div className="p-2.5 rounded-2xl bg-gradient-to-br from-blue-600 to-indigo-600 text-white shadow-md shadow-blue-600/20">
-                        <Flame className="w-5 h-5" />
-                      </div>
-                      <div>
-                        <h2 className="text-lg font-black text-slate-900 leading-tight">
-                          Top Job Matches ({displayedJobs.length})
-                        </h2>
-                        <p className="text-xs text-slate-500 font-medium">
-                          Queried from {selectedPlatforms.map(p => p.charAt(0).toUpperCase() + p.slice(1)).join(", ")}
-                        </p>
-                      </div>
-                    </div>
+                  <Globe className="w-3.5 h-3.5" />
+                  <span>Remote Only</span>
+                </button>
 
-                    <div className="flex items-center gap-2">
-                      <span className="text-[11px] font-bold text-slate-500 bg-slate-100 px-3 py-1 rounded-xl">
-                        Sorted by Fit Score
-                      </span>
-                    </div>
-                  </div>
+                {/* Job Type Dropdown */}
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsJobTypeDropdownOpen(!isJobTypeDropdownOpen);
+                      setIsExperienceDropdownOpen(false);
+                      setIsPlatformDropdownOpen(false);
+                    }}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer select-none border ${
+                      filterJobType !== "Full-time"
+                        ? "bg-blue-50 text-blue-700 border-blue-300"
+                        : "bg-white text-slate-600 border-slate-200 hover:border-slate-300 hover:bg-slate-50"
+                    }`}
+                  >
+                    <Briefcase className="w-3.5 h-3.5 text-slate-400" />
+                    <span>{filterJobType}</span>
+                    <ChevronDown className="w-3 h-3 text-slate-400" />
+                  </button>
 
-                  {/* Loading State */}
-                  {isLoading && (
-                    <div className="space-y-6">
-                      <div className="bg-gradient-to-r from-blue-600 to-indigo-700 text-white rounded-3xl p-6 shadow-xl flex items-center justify-between gap-4">
-                        <div className="space-y-1">
-                          <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/20 text-[10px] font-black uppercase tracking-widest backdrop-blur-md">
-                            <Sparkles className="w-3 h-3 text-blue-200 animate-spin" />
-                            Brave Job Search Engine Active
-                          </div>
-                          <h4 className="text-xl font-black">Querying Live Platform Boards...</h4>
-                          <p className="text-xs text-blue-100 font-medium">Evaluating job descriptions, requirements, and salaries.</p>
-                        </div>
-                        <Loader2 className="w-7 h-7 text-white animate-spin shrink-0" />
-                      </div>
-
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                        {[...Array(4)].map((_, i) => (
-                          <div key={i} className="p-6 rounded-[32px] bg-white border border-slate-200/80 shadow-sm h-[320px] flex flex-col justify-between">
-                            <div className="flex items-center gap-3">
-                              <Skeleton className="w-12 h-12 rounded-2xl bg-slate-100" />
-                              <div className="space-y-2 flex-1">
-                                <Skeleton className="w-24 h-4 bg-slate-100" />
-                                <Skeleton className="w-16 h-3 bg-slate-100" />
-                              </div>
-                            </div>
-                            <div className="space-y-2">
-                              <Skeleton className="w-3/4 h-5 bg-slate-100" />
-                              <Skeleton className="w-1/2 h-4 bg-slate-100" />
-                            </div>
-                            <Skeleton className="w-full h-10 rounded-xl bg-slate-100" />
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Error State */}
-                  {error && !isLoading && (
-                    <div className="text-center py-16 bg-rose-50 rounded-3xl border border-rose-100 p-6 space-y-3">
-                      <p className="text-rose-600 font-bold text-base">{error}</p>
-                      <button 
-                        onClick={handleSearchSubmit}
-                        className="px-6 py-2.5 rounded-xl bg-rose-600 text-white font-bold text-xs hover:bg-rose-700 transition-colors shadow-md shadow-rose-600/20"
+                  <AnimatePresence>
+                    {isJobTypeDropdownOpen && (
+                      <motion.div
+                        initial={{ opacity: 0, y: 6 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        exit={{ opacity: 0, y: 6 }}
+                        className="absolute left-0 top-full mt-1.5 w-44 bg-white rounded-2xl border border-slate-200 shadow-xl p-1.5 z-50 space-y-0.5"
                       >
-                        Try Again
-                      </button>
-                    </div>
-                  )}
+                        {["All Types", "Full-time", "Part-time", "Contract", "Internship"].map((type) => (
+                          <button
+                            key={type}
+                            type="button"
+                            onClick={() => {
+                              setFilterJobType(type);
+                              setIsJobTypeDropdownOpen(false);
+                              executeSearch(selectedResume, searchInput, locationInput, filterRemote, type, filterExperience);
+                            }}
+                            className={`w-full flex items-center justify-between px-3 py-1.5 rounded-xl text-xs font-bold transition-colors ${
+                              filterJobType === type ? "bg-blue-50 text-blue-600" : "text-slate-600 hover:bg-slate-50"
+                            }`}
+                          >
+                            <span>{type}</span>
+                            {filterJobType === type && <Check className="w-3.5 h-3.5 text-blue-600" />}
+                          </button>
+                        ))}
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+                </div>
 
-                  {/* Results Grid */}
-                  {!isLoading && displayedJobs.length > 0 && (
-                    <div className="space-y-6">
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                        {displayedJobs.map((job, index) => {
-                          const applyUrl = job.job_url || job.applyLink || "";
-                          const cleanUrl = applyUrl.replace(/^https?:\/\//, "").replace(/\/$/, "");
-                          const appTracking = userApplicationsMap[job.id] || userApplicationsMap[applyUrl] || userApplicationsMap[cleanUrl];
-                          const liveStatus = appTracking?.status || job.applied_status || "not_applied";
+                {/* Experience Level Dropdown */}
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsExperienceDropdownOpen(!isExperienceDropdownOpen);
+                      setIsJobTypeDropdownOpen(false);
+                      setIsPlatformDropdownOpen(false);
+                    }}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer select-none border ${
+                      filterExperience !== "Mid-level"
+                        ? "bg-blue-50 text-blue-700 border-blue-300"
+                        : "bg-white text-slate-600 border-slate-200 hover:border-slate-300 hover:bg-slate-50"
+                    }`}
+                  >
+                    <span>{filterExperience}</span>
+                    <ChevronDown className="w-3 h-3 text-slate-400" />
+                  </button>
 
+                  <AnimatePresence>
+                    {isExperienceDropdownOpen && (
+                      <motion.div
+                        initial={{ opacity: 0, y: 6 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        exit={{ opacity: 0, y: 6 }}
+                        className="absolute left-0 top-full mt-1.5 w-44 bg-white rounded-2xl border border-slate-200 shadow-xl p-1.5 z-50 space-y-0.5"
+                      >
+                        {["All Levels", "Entry-level", "Mid-level", "Senior-level", "Executive"].map((level) => (
+                          <button
+                            key={level}
+                            type="button"
+                            onClick={() => {
+                              setFilterExperience(level);
+                              setIsExperienceDropdownOpen(false);
+                              executeSearch(selectedResume, searchInput, locationInput, filterRemote, filterJobType, level);
+                            }}
+                            className={`w-full flex items-center justify-between px-3 py-1.5 rounded-xl text-xs font-bold transition-colors ${
+                              filterExperience === level ? "bg-blue-50 text-blue-600" : "text-slate-600 hover:bg-slate-50"
+                            }`}
+                          >
+                            <span>{level}</span>
+                            {filterExperience === level && <Check className="w-3.5 h-3.5 text-blue-600" />}
+                          </button>
+                        ))}
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+                </div>
+
+                {/* Platform Selector Dropdown */}
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsPlatformDropdownOpen(!isPlatformDropdownOpen);
+                      setIsJobTypeDropdownOpen(false);
+                      setIsExperienceDropdownOpen(false);
+                    }}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer select-none border ${
+                      selectedPlatforms.length < 4
+                        ? "bg-indigo-50 text-indigo-700 border-indigo-300"
+                        : "bg-white text-slate-600 border-slate-200 hover:border-slate-300 hover:bg-slate-50"
+                    }`}
+                  >
+                    <span>Platforms ({selectedPlatforms.length})</span>
+                    <ChevronDown className="w-3 h-3 text-slate-400" />
+                  </button>
+
+                  <AnimatePresence>
+                    {isPlatformDropdownOpen && (
+                      <motion.div
+                        initial={{ opacity: 0, y: 6 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        exit={{ opacity: 0, y: 6 }}
+                        className="absolute left-0 top-full mt-1.5 w-56 bg-white rounded-2xl border border-slate-200 shadow-xl p-2 z-50 space-y-1"
+                      >
+                        <div className="px-2 py-1 text-[10px] font-black uppercase text-slate-400">
+                          Included Job Boards:
+                        </div>
+                        {ALL_PLATFORMS.map((platform) => {
+                          const isActive = selectedPlatforms.includes(platform.id);
                           return (
-                            <JobCard
-                              key={job.id || `${job.title}-${index}`}
-                              job={job}
-                              index={index}
-                              applicationStatus={liveStatus}
-                              onApplyNow={() => handleOpenApplyModal(job)}
-                              onResolveMissing={() => handleResolveMissingFields(job)}
-                              isLocked={planTier === 'free'}
-                              onUpgradeClick={handleUpgradePrompt}
-                              matchSkills={selectedResume?.content?.skills || []}
-                            />
+                            <button
+                              key={platform.id}
+                              type="button"
+                              onClick={() => {
+                                togglePlatform(platform.id);
+                              }}
+                              className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-bold transition-colors ${
+                                isActive ? "bg-slate-50 text-slate-900" : "text-slate-400 hover:bg-slate-50"
+                              }`}
+                            >
+                              <span>{platform.name}</span>
+                              <div className={`w-4 h-4 rounded-md border flex items-center justify-center ${
+                                isActive ? "bg-blue-600 border-blue-600 text-white" : "border-slate-300 bg-white"
+                              }`}>
+                                {isActive && <Check className="w-3 h-3" />}
+                              </div>
+                            </button>
                           );
                         })}
-                      </div>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+                </div>
 
-                      {hasHiddenJobs && (
-                        <div className="p-6 rounded-3xl bg-gradient-to-r from-slate-900 to-blue-900 border border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-5 shadow-xl text-white">
-                          <div>
-                            <h4 className="text-xl font-black mb-1">
-                              Unlock {searchResults.length - displayLimit} more matching opportunities!
-                            </h4>
-                            <p className="text-xs text-blue-200 font-medium">
-                              Upgrade your plan to unlock direct instant applications and see all matches.
-                            </p>
-                          </div>
-                          <button
-                            onClick={handleUpgradePrompt}
-                            className="px-6 py-3 rounded-2xl bg-white text-slate-900 font-black text-xs hover:bg-blue-50 transition-all shrink-0 shadow-md"
-                          >
-                            Upgrade to Pro
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  )}
+              </div>
 
-                  {/* Fallback Zero Results */}
-                  {!isLoading && !error && searchResults.length === 0 && (
-                    <div className="text-center py-24 bg-white rounded-3xl border border-slate-200 p-8 space-y-4">
-                      <div className="w-16 h-16 bg-slate-50 rounded-2xl flex items-center justify-center mx-auto text-slate-300">
-                        <SearchIcon className="w-8 h-8" />
-                      </div>
-                      <h3 className="text-xl font-bold text-slate-800">Broadening job search...</h3>
-                      <p className="text-slate-500 text-xs max-w-sm mx-auto">
-                        We are currently expanding queries across Greenhouse, Lever, Workable, and Wellfound.
-                      </p>
-                      <button
-                        onClick={handleSearchSubmit}
-                        className="px-6 py-2.5 rounded-xl bg-blue-600 text-white font-bold text-xs hover:bg-blue-700 transition-colors"
-                      >
-                        Search Again
-                      </button>
-                    </div>
-                  )}
-                </motion.div>
+              {/* Reset All Filters Pill (Only shown if modified) */}
+              {hasActiveFilters && (
+                <button
+                  type="button"
+                  onClick={handleResetFilters}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-slate-500 hover:text-rose-600 transition-colors cursor-pointer"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>Reset Filters</span>
+                </button>
               )}
-            </AnimatePresence>
+
+            </div>
+          </form>
+        </div>
+
+        {/* 🌟 Compact Interview Prep Bridge Banner */}
+        <div className="bg-gradient-to-r from-blue-600 via-indigo-600 to-purple-600 rounded-3xl p-4 sm:p-5 text-white shadow-xl shadow-blue-500/10 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-center gap-3.5">
+            <div className="w-10 h-10 rounded-2xl bg-white/20 backdrop-blur-md flex items-center justify-center text-white shrink-0 border border-white/20">
+              <Flame className="w-5 h-5 text-yellow-300" />
+            </div>
+            <div>
+              <h3 className="text-sm sm:text-base font-black tracking-tight text-white flex items-center gap-2">
+                Found a job you like? Get ready to ace the interview!
+              </h3>
+              <p className="text-xs text-blue-100 font-medium">
+                Practice tailored job questions and get instant AI feedback before real interviews.
+              </p>
+            </div>
+          </div>
+          <Link
+            href="/applications"
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-white text-blue-700 hover:bg-blue-50 text-xs font-black shadow-md transition-all shrink-0 hover:scale-[1.02] active:scale-[0.98]"
+          >
+            <span>Practice Interview Now</span>
+            <ArrowRight className="w-3.5 h-3.5" />
+          </Link>
+        </div>
+
+        {/* 🎯 SPACIOUS RESULTS SECTION (100% Full Width, 3-Column Grid) */}
+        <div className="space-y-6">
+          
+          {/* Results Summary Header Bar */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 sm:p-5 rounded-3xl bg-white border border-slate-200/90 shadow-sm">
+            <div className="flex items-center gap-3">
+              <div className="p-2 rounded-xl bg-blue-50 text-blue-600 border border-blue-100">
+                <Flame className="w-4 h-4 text-blue-600" />
+              </div>
+              <div>
+                <h2 className="text-base sm:text-lg font-black text-slate-900 leading-tight">
+                  Top Opportunities ({displayedJobs.length})
+                </h2>
+                <p className="text-xs text-slate-500 font-medium">
+                  {selectedResume ? (
+                    <>Ranked by match fit with <span className="font-bold text-slate-700">{selectedResume.title}</span></>
+                  ) : (
+                    "Live opportunities ready for application"
+                  )}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => executeSearch()}
+                disabled={isLoading}
+                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-bold transition-all border border-slate-200"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? "animate-spin" : ""}`} />
+                <span>Refresh</span>
+              </button>
+            </div>
           </div>
 
-          {/* Right Sidebar: Selected Resume Completeness & Recent Activity */}
-          <div className="lg:col-span-4 space-y-6 sticky top-24">
-            <ResumeCompletenessSidebar resume={selectedResume} />
-          </div>
+          {/* Loading State: 6 Smooth Skeleton Cards */}
+          {isLoading && (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+              {[...Array(6)].map((_, i) => (
+                <div key={i} className="p-6 rounded-3xl bg-white border border-slate-200/80 shadow-sm h-[320px] flex flex-col justify-between">
+                  <div className="flex items-center gap-3">
+                    <Skeleton className="w-12 h-12 rounded-2xl bg-slate-100" />
+                    <div className="space-y-2 flex-1">
+                      <Skeleton className="w-24 h-4 bg-slate-100" />
+                      <Skeleton className="w-16 h-3 bg-slate-100" />
+                    </div>
+                  </div>
+                  <div className="space-y-2">
+                    <Skeleton className="w-3/4 h-5 bg-slate-100" />
+                    <Skeleton className="w-1/2 h-4 bg-slate-100" />
+                  </div>
+                  <Skeleton className="w-full h-10 rounded-xl bg-slate-100" />
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Error State */}
+          {error && !isLoading && (
+            <div className="text-center py-16 bg-rose-50 rounded-3xl border border-rose-100 p-6 space-y-3">
+              <p className="text-rose-600 font-bold text-sm">{error}</p>
+              <button 
+                onClick={() => executeSearch()}
+                className="px-6 py-2.5 rounded-xl bg-rose-600 text-white font-bold text-xs hover:bg-rose-700 transition-colors shadow-md shadow-rose-600/20"
+              >
+                Try Again
+              </button>
+            </div>
+          )}
+
+          {/* Results Grid (Full Width) */}
+          {!isLoading && displayedJobs.length > 0 && (
+            <div className="space-y-8">
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                {displayedJobs.map((job, index) => {
+                  const applyUrl = job.job_url || job.applyLink || "";
+                  const cleanUrl = applyUrl.replace(/^https?:\/\//, "").replace(/\/$/, "");
+                  const appTracking = userApplicationsMap[job.id] || userApplicationsMap[applyUrl] || userApplicationsMap[cleanUrl];
+                  const liveStatus = appTracking?.status || job.applied_status || "not_applied";
+
+                  return (
+                    <JobCard
+                      key={job.id || `${job.title}-${index}`}
+                      job={job}
+                      index={index}
+                      applicationStatus={liveStatus}
+                      onApplyNow={() => handleOpenApplyModal(job)}
+                      onResolveMissing={() => handleResolveMissingFields(job)}
+                      isLocked={isFreeLimitReached}
+                      onUpgradeClick={handleUpgradePrompt}
+                      matchSkills={selectedResume?.content?.skills || []}
+                    />
+                  );
+                })}
+              </div>
+
+              {/* Pro Upgrade Promotion Banner */}
+              {planTier === 'free' && (
+                <div className="p-6 sm:p-7 rounded-3xl bg-gradient-to-r from-blue-600 via-indigo-600 to-purple-600 border border-blue-500/20 flex flex-col sm:flex-row items-center justify-between gap-5 shadow-xl text-white">
+                  <div>
+                    <h4 className="text-lg font-black mb-1">
+                      Apply to 15 Verified Jobs Daily with Pro
+                    </h4>
+                    <p className="text-xs text-blue-100 font-medium">
+                      Upgrade to Job Hunter Pro ($19/mo) for hands-free 1-tap applications, tailored resumes, and role-specific interview Q&A.
+                    </p>
+                  </div>
+                  <button
+                    onClick={handleUpgradePrompt}
+                    className="px-6 py-3.5 rounded-2xl bg-white text-blue-700 font-black text-xs hover:bg-blue-50 transition-all shrink-0 shadow-md cursor-pointer hover:scale-105 active:scale-95"
+                  >
+                    Upgrade to Pro ($19/mo)
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Empty State: Zero Results */}
+          {!isLoading && !error && searchResults.length === 0 && (
+            <div className="text-center py-20 bg-white rounded-3xl border border-slate-200 p-8 space-y-4">
+              <div className="w-14 h-14 bg-blue-50 text-blue-600 rounded-2xl flex items-center justify-center mx-auto">
+                <SearchIcon className="w-7 h-7" />
+              </div>
+              <h3 className="text-lg font-black text-slate-800">No jobs found for this search</h3>
+              <p className="text-slate-500 text-xs max-w-md mx-auto">
+                We queried Greenhouse, Lever, Workable, and Wellfound. Try resetting your search query or location to see more opportunities.
+              </p>
+              <button
+                onClick={handleResetFilters}
+                className="px-5 py-2.5 rounded-xl bg-blue-600 text-white font-bold text-xs hover:bg-blue-700 transition-colors shadow-md shadow-blue-600/20 cursor-pointer"
+              >
+                Reset Filters & Search Again
+              </button>
+            </div>
+          )}
+
+          {/* Empty State: No Resumes Yet */}
+          {userResumes.length === 0 && (
+            <div className="p-6 rounded-3xl bg-amber-50/70 border border-amber-200 flex flex-col sm:flex-row items-center justify-between gap-4">
+              <div className="flex items-center gap-3.5">
+                <div className="w-10 h-10 rounded-2xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
+                  <Sparkles className="w-5 h-5" />
+                </div>
+                <div>
+                  <h4 className="text-sm font-black text-amber-900">Unlock Tailored AI Match Scores</h4>
+                  <p className="text-xs text-amber-700 font-medium">
+                    Build your resume in 2 minutes to score jobs directly against your background.
+                  </p>
+                </div>
+              </div>
+              <Link
+                href="/builder"
+                className="px-4 py-2.5 rounded-xl bg-amber-600 text-white text-xs font-black hover:bg-amber-700 transition-colors shrink-0 shadow-sm"
+              >
+                Create Resume
+              </Link>
+            </div>
+          )}
+
         </div>
+
+        {/* 📑 SLIDE-OVER DRAWER: Resume Completeness & Recent Activity */}
+        <AnimatePresence>
+          {isCompletenessDrawerOpen && (
+            <>
+              <motion.div
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                onClick={() => setIsCompletenessDrawerOpen(false)}
+                className="fixed inset-0 bg-slate-900/40 backdrop-blur-sm z-50 cursor-pointer"
+              />
+              <motion.div
+                initial={{ x: "100%" }}
+                animate={{ x: 0 }}
+                exit={{ x: "100%" }}
+                transition={{ type: "spring", damping: 25, stiffness: 220 }}
+                className="fixed right-0 top-0 bottom-0 w-full max-w-md bg-white shadow-2xl z-50 overflow-y-auto p-6 space-y-6"
+              >
+                <div className="flex items-center justify-between pb-4 border-b border-slate-100">
+                  <div className="flex items-center gap-2">
+                    <Sparkles className="w-5 h-5 text-blue-600" />
+                    <h3 className="font-black text-slate-900 text-base">Resume Strength & Activity</h3>
+                  </div>
+                  <button
+                    onClick={() => setIsCompletenessDrawerOpen(false)}
+                    className="p-2 rounded-xl text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition-colors cursor-pointer"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+
+                <ResumeCompletenessSidebar resume={selectedResume} />
+              </motion.div>
+            </>
+          )}
+        </AnimatePresence>
 
         {/* Apply Options Modal (Manual vs AI Agent) */}
         <ApplyModal
@@ -753,7 +1006,7 @@ function JobsPageContent() {
           reason={
             upgradeTargetTier === 'unlimited'
               ? "You've reached your Pro job limit. Upgrade to Unlimited Plan for unlimited search matches and applications."
-              : "Free users have limited job search visibility. Upgrade to Pro for 18 results and full application access!"
+              : "Free users have limited job search visibility. Upgrade to Pro for full search results and 1-tap applications!"
           }
         />
       </div>

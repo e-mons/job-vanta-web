@@ -49,7 +49,12 @@ function BuilderContent() {
   // Handle default view based on resume count and query params
   useEffect(() => {
     if (!isLoading) {
-      if (isNew || userResumes.length === 0) {
+      if (searchParams.get('templates') === 'true') {
+        setView('templates');
+        return;
+      }
+
+      if (isNew) {
         const tier = getPlanTier();
         const maxResumes = tier === 'unlimited' ? Infinity : (tier === 'pro' ? 5 : 1);
         
@@ -63,13 +68,13 @@ function BuilderContent() {
           );
           setIsUpgradeModalOpen(true);
         } else {
-          setView('templates');
+          router.push('/builder/options');
         }
       } else {
         setView('list');
       }
     }
-  }, [userResumes.length, isLoading, isNew, getPlanTier]);
+  }, [userResumes.length, isLoading, isNew, getPlanTier, searchParams, router]);
 
   const filteredTemplates = activeCategory === 'All'
     ? TEMPLATES
@@ -93,7 +98,7 @@ function BuilderContent() {
       return;
     }
 
-    setView('templates');
+    router.push('/builder/options');
   };
 
   const handleSelect = (id: string) => {
@@ -171,69 +176,100 @@ function BuilderContent() {
                 )}
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-8">
-                {userResumes.map((resume) => (
-                  <div 
-                    key={resume.id}
-                    className="group relative bg-white rounded-[32px] border border-slate-200/60 p-2.5 hover:border-blue-300 transition-all duration-500 hover:shadow-[0_20px_40px_-15px_rgba(37,99,235,0.15)]"
-                  >
-                    <div className="absolute inset-0 bg-gradient-to-br from-blue-50/50 to-transparent opacity-0 group-hover:opacity-100 rounded-[32px] transition-opacity duration-500" />
-                    <Link href={`/builder/edit?id=${resume.id}${isOptimizeMode ? '&tab=optimize' : ''}`} className="block relative z-10">
-                      <div className="aspect-[1/1.41] bg-white rounded-2xl mb-4 relative overflow-hidden border-2 border-slate-100 group-hover:border-blue-200 transition-all duration-500 shadow-sm group-hover:shadow-md">
-                        {/* Realistic Resume Preview */}
-                        <div className="absolute top-0 left-1/2 -translate-x-1/2 origin-top scale-[0.38] md:scale-[0.42] w-[210mm] h-[297mm] pointer-events-none">
-                          <HTMLPreview 
-                            data={resume.content} 
-                            templateId={resume.template_id || 'modern'} 
-                          />
-                        </div>
-                        
-                        {/* Overlay to match Jobs page aesthetic */}
-                        <div className="absolute inset-0 bg-slate-900/0 group-hover:bg-transparent transition-colors duration-500" />
-                        
-                        {/* Hover Overlay Actions */}
-                        <div className="absolute inset-0 bg-slate-900/0 group-hover:bg-slate-900/10 backdrop-blur-[2px] opacity-0 group-hover:opacity-100 transition-all duration-500 flex items-center justify-center">
-                          <div className="w-14 h-14 bg-white/90 backdrop-blur-md rounded-2xl shadow-xl flex items-center justify-center opacity-0 scale-50 group-hover:opacity-100 group-hover:scale-100 transition-all duration-500 delay-75 border border-white/50">
-                            {isOptimizeMode ? <Target className="w-7 h-7 text-blue-600 drop-shadow-sm" /> : <ArrowUpRight className="w-7 h-7 text-blue-600 drop-shadow-sm" />}
+              {userResumes.length === 0 ? (
+                <div className="p-8 sm:p-14 rounded-[36px] bg-white border border-slate-200/80 text-center space-y-6 max-w-xl mx-auto shadow-sm">
+                  <div className="w-16 h-16 rounded-2xl bg-blue-50 text-blue-600 border border-blue-100 flex items-center justify-center mx-auto shadow-xs">
+                    <Sparkles className="w-8 h-8" />
+                  </div>
+                  <div className="space-y-2">
+                    <h3 className="text-2xl sm:text-3xl font-black text-slate-900 tracking-tight">
+                      No Resumes Yet
+                    </h3>
+                    <p className="text-slate-500 font-medium text-sm max-w-md mx-auto leading-relaxed">
+                      Create your standout resume in under 60 seconds. Upload your old file or build fresh with AI.
+                    </p>
+                  </div>
+                  <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
+                    <button
+                      onClick={handleCreateNewClick}
+                      className="w-full sm:w-auto px-6 py-3.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-bold text-xs shadow-md shadow-blue-600/20 transition-all active:scale-95 flex items-center justify-center gap-2"
+                    >
+                      <Plus className="w-4 h-4" />
+                      <span>Create My Resume Now</span>
+                    </button>
+                    <button
+                      onClick={() => setView('templates')}
+                      className="w-full sm:w-auto px-5 py-3.5 bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-xl font-bold text-xs transition-colors"
+                    >
+                      Browse 20+ Templates
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-8">
+                  {userResumes.map((resume) => (
+                    <div 
+                      key={resume.id}
+                      className="group relative bg-white rounded-[32px] border border-slate-200/60 p-2.5 hover:border-blue-300 transition-all duration-500 hover:shadow-[0_20px_40px_-15px_rgba(37,99,235,0.15)]"
+                    >
+                      <div className="absolute inset-0 bg-gradient-to-br from-blue-50/50 to-transparent opacity-0 group-hover:opacity-100 rounded-[32px] transition-opacity duration-500" />
+                      <Link href={`/builder/edit?id=${resume.id}${isOptimizeMode ? '&tab=optimize' : ''}`} className="block relative z-10">
+                        <div className="aspect-[1/1.41] bg-white rounded-2xl mb-4 relative overflow-hidden border-2 border-slate-100 group-hover:border-blue-200 transition-all duration-500 shadow-sm group-hover:shadow-md">
+                          {/* Realistic Resume Preview */}
+                          <div className="absolute top-0 left-1/2 -translate-x-1/2 origin-top scale-[0.38] md:scale-[0.42] w-[210mm] h-[297mm] pointer-events-none">
+                            <HTMLPreview 
+                              data={resume.content} 
+                              templateId={resume.template_id || 'modern'} 
+                            />
+                          </div>
+                          
+                          {/* Overlay to match Jobs page aesthetic */}
+                          <div className="absolute inset-0 bg-slate-900/0 group-hover:bg-transparent transition-colors duration-500" />
+                          
+                          {/* Hover Overlay Actions */}
+                          <div className="absolute inset-0 bg-slate-900/0 group-hover:bg-slate-900/10 backdrop-blur-[2px] opacity-0 group-hover:opacity-100 transition-all duration-500 flex items-center justify-center">
+                            <div className="w-14 h-14 bg-white/90 backdrop-blur-md rounded-2xl shadow-xl flex items-center justify-center opacity-0 scale-50 group-hover:opacity-100 group-hover:scale-100 transition-all duration-500 delay-75 border border-white/50">
+                              {isOptimizeMode ? <Target className="w-7 h-7 text-blue-600 drop-shadow-sm" /> : <ArrowUpRight className="w-7 h-7 text-blue-600 drop-shadow-sm" />}
+                            </div>
                           </div>
                         </div>
-                      </div>
-                    </Link>
+                      </Link>
 
-                    <div className="p-4 pt-0 relative z-10">
-                      <div className="flex items-center justify-between mb-1">
-                        <h3 className="font-bold text-slate-900 truncate flex-1">{resume.title || 'My Professional Resume'}</h3>
-                        <button 
-                          onClick={(e) => {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            toast.warning('Delete this resume?', {
-                              description: 'All linked cover letters and applications will also be permanently removed.',
-                              action: {
-                                label: 'Yes, Delete',
-                                onClick: async () => {
-                                  try {
-                                    await deleteResume(resume.id);
-                                    toast.success('Resume deleted successfully');
-                                  } catch (err: any) {
-                                    toast.error(`Delete failed: ${err.message || 'Please try again.'}`);
+                      <div className="p-4 pt-0 relative z-10">
+                        <div className="flex items-center justify-between mb-1">
+                          <h3 className="font-bold text-slate-900 truncate flex-1">{resume.title || 'My Professional Resume'}</h3>
+                          <button 
+                            onClick={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              toast.warning('Delete this resume?', {
+                                description: 'All linked cover letters and applications will also be permanently removed.',
+                                action: {
+                                  label: 'Yes, Delete',
+                                  onClick: async () => {
+                                    try {
+                                      await deleteResume(resume.id);
+                                      toast.success('Resume deleted successfully');
+                                    } catch (err: any) {
+                                      toast.error(`Delete failed: ${err.message || 'Please try again.'}`);
+                                    }
                                   }
                                 }
-                              }
-                            });
-                          }}
-                          className="p-2 text-slate-300 hover:text-red-500 transition-colors"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                              });
+                            }}
+                            className="p-2 text-slate-300 hover:text-red-500 transition-colors"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                        <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest">
+                          {new Date(resume.updated_at).toLocaleDateString()}
+                        </p>
                       </div>
-                      <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest">
-                        {new Date(resume.updated_at).toLocaleDateString()}
-                      </p>
                     </div>
-                  </div>
-                ))}
-              </div>
+                  ))}
+                </div>
+              )}
             </motion.div>
           ) : (
             <motion.div

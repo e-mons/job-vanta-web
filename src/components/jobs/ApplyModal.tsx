@@ -9,7 +9,12 @@ import {
   User, 
   Loader2,
   CheckCircle2,
-  ChevronDown
+  ChevronDown,
+  Zap,
+  ShieldCheck,
+  Building2,
+  MapPin,
+  Briefcase
 } from "lucide-react";
 import { Job } from "@/store/useJobStore";
 import { UserResume, useResumeStore } from "@/store/useResumeStore";
@@ -77,6 +82,9 @@ export default function ApplyModal({
   };
 
   const targetApplyUrl = resolveApplyUrl(job);
+  const planTier = getPlanTier();
+  const dailyLimit = planTier === 'free' ? 3 : planTier === 'pro' ? 15 : 50;
+  const usedToday = usage?.usage?.aiAppliesUsedToday ?? 0;
 
   // 1. APPLY MANUALLY FLOW
   const handleManualApply = async () => {
@@ -85,7 +93,6 @@ export default function ApplyModal({
       return;
     }
 
-    // Open immediately to bypass popup blocker
     const newWindow = window.open(targetApplyUrl, "_blank", "noopener,noreferrer");
     if (!newWindow || newWindow.closed || typeof newWindow.closed === "undefined") {
       try {
@@ -136,10 +143,10 @@ export default function ApplyModal({
     }
   };
 
-  // 2. APPLY AUTOMATICALLY FLOW
+  // 2. APPLY AUTOMATICALLY FLOW (1-Tap Auto Apply)
   const handleAutomatedApply = async () => {
     if (!activeResume) {
-      toast.error("Please select or create a resume before starting Auto Apply.");
+      toast.error("Please create a resume before starting Auto Apply.");
       return;
     }
 
@@ -153,28 +160,24 @@ export default function ApplyModal({
       setIsUpgradeModalOpen(true);
       return;
     }
-    if (tier === 'pro' && userResumes.length > 5) {
-      setUpgradeReason("Pro plan allows up to 5 resumes. Upgrade to Unlimited Plan to continue applying with AI.");
-      setUpgradeTargetTier('unlimited');
-      setUpgradeContext('resume_limit');
-      setIsUpgradeModalOpen(true);
-      return;
-    }
 
     // Check daily AI applies limit
-    const usedToday = usage?.usage?.aiAppliesUsedToday ?? 0;
-    if (tier === 'free' && usedToday >= 2) {
-      setUpgradeReason("You have reached your daily limit of 2 AI applications on the Free plan. Upgrade to Pro Plan for 25 applications per day!");
+    if (tier === 'free' && usedToday >= 3) {
+      setUpgradeReason("You have completed your 3 free trial applications! Upgrade to Job Hunter Pro ($19/mo) for 15 applications every day + role-specific interview coaching.");
       setUpgradeTargetTier('pro');
       setUpgradeContext('ai_apply_limit');
       setIsUpgradeModalOpen(true);
       return;
     }
-    if (tier === 'pro' && usedToday >= 25) {
-      setUpgradeReason("You have reached your daily limit of 25 AI applications on the Pro plan. Upgrade to Unlimited Plan for unlimited applications!");
+    if (tier === 'pro' && usedToday >= 15) {
+      setUpgradeReason("You've reached your daily limit of 15 applications on the Pro plan. Upgrade to Career Accelerator ($49/mo) for 50 applications per day!");
       setUpgradeTargetTier('unlimited');
       setUpgradeContext('ai_apply_limit');
       setIsUpgradeModalOpen(true);
+      return;
+    }
+    if (tier === 'unlimited' && usedToday >= 50) {
+      toast.error("You've reached your daily fair-use limit of 50 AI applications. Your quota will reset tonight at midnight!");
       return;
     }
 
@@ -218,7 +221,7 @@ export default function ApplyModal({
         resume: activeResume,
       });
 
-      toast.success("Auto Apply started! Jobvanta is checking application requirements.");
+      toast.success("1-Tap Auto Apply started! Jobvanta is checking application requirements.");
       if (onApplicationStarted) onApplicationStarted(data.applicationId, "checking");
       onClose();
     } catch (err: any) {
@@ -232,51 +235,59 @@ export default function ApplyModal({
     <>
       <div 
         onClick={onClose}
-        className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm"
+        className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm cursor-pointer"
       >
         <motion.div
           onClick={(e) => e.stopPropagation()}
-          initial={{ opacity: 0, scale: 0.95, y: 16 }}
+          initial={{ opacity: 0, scale: 0.95, y: 15 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
-          exit={{ opacity: 0, scale: 0.95, y: 16 }}
-          className="relative w-full max-w-lg bg-white rounded-3xl shadow-2xl border border-slate-200 overflow-hidden"
+          exit={{ opacity: 0, scale: 0.95, y: 15 }}
+          className="relative w-full max-w-lg bg-white rounded-3xl shadow-2xl border border-slate-200 overflow-hidden cursor-default"
         >
           {/* Header */}
           <div className="p-5 sm:p-6 pb-4 flex items-start justify-between gap-4 border-b border-slate-100">
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-3.5 min-w-0">
               <CompanyLogo logoUrl={job.companyLogo || job.company_logo} companyName={job.company} size="md" />
-              <div>
-                <span className="text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 border border-blue-100">
-                  {job.platform ? `${job.platform.toUpperCase()} Job` : "Verified Job"}
+              <div className="min-w-0">
+                <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 border border-blue-100">
+                  {job.platform ? `${job.platform.toUpperCase()} Listing` : "Verified Listing"}
                 </span>
-                <h3 className="text-lg font-black text-slate-900 leading-tight mt-1 line-clamp-1">
+                <h3 className="text-base sm:text-lg font-black text-slate-900 leading-tight mt-1 line-clamp-1">
                   {job.title}
                 </h3>
-                <p className="text-xs text-slate-500 font-semibold">{job.company}</p>
+                <p className="text-xs text-slate-500 font-bold mt-0.5">{job.company}</p>
               </div>
             </div>
 
             <button
               onClick={onClose}
-              className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-500 transition-colors"
+              className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-500 transition-colors cursor-pointer shrink-0"
             >
               <X className="w-4 h-4" />
             </button>
           </div>
 
-          {/* Body */}
-          <div className="p-5 sm:p-6 space-y-4">
-            {/* Simple Resume Picker (Only if multiple resumes exist) */}
-            {userResumes.length > 1 ? (
-              <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-1.5">
-                <label className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">
-                  Select Resume to Apply With:
-                </label>
+          {/* Modal Body */}
+          <div className="p-5 sm:p-6 space-y-5">
+            
+            {/* Active Resume Card (Clean & Focused) */}
+            <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-bold text-slate-500 uppercase tracking-wider text-[10px]">
+                  Applying with Resume:
+                </span>
+                <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-200">
+                  <CheckCircle2 className="w-3 h-3 text-emerald-600" />
+                  Verified Profile
+                </span>
+              </div>
+
+              {userResumes.length > 1 ? (
                 <div className="relative">
                   <select
                     value={activeResume?.id || ""}
                     onChange={(e) => setSelectedResumeId(e.target.value)}
-                    className="w-full px-3 py-2 pr-8 text-xs font-bold rounded-xl bg-white border border-slate-200 text-slate-800 appearance-none focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    className="w-full px-3.5 py-2.5 pr-8 text-xs font-black rounded-xl bg-white border border-slate-200 text-slate-900 appearance-none focus:outline-none focus:ring-2 focus:ring-blue-600 cursor-pointer"
                   >
                     {userResumes.map((r) => (
                       <option key={r.id} value={r.id}>
@@ -284,72 +295,81 @@ export default function ApplyModal({
                       </option>
                     ))}
                   </select>
-                  <ChevronDown className="w-4 h-4 text-slate-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <ChevronDown className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 </div>
-              </div>
-            ) : activeResume ? (
-              <div className="flex items-center justify-between p-3 rounded-2xl bg-slate-50 border border-slate-200 text-xs">
-                <div className="flex items-center gap-2">
-                  <User className="w-3.5 h-3.5 text-blue-600" />
-                  <span className="font-semibold text-slate-600">Using:</span>
-                  <span className="font-bold text-slate-900 truncate max-w-[200px]">{activeResume.title}</span>
+              ) : activeResume ? (
+                <div className="flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-white border border-slate-200 text-xs font-black text-slate-900 truncate">
+                  <User className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                  <span className="truncate">{activeResume.title}</span>
                 </div>
-                <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-200">
+              ) : (
+                <p className="text-xs text-rose-500 font-bold">No active resume found.</p>
+              )}
+            </div>
+
+            {/* AI Auto-Apply Value Highlights */}
+            <div className="space-y-2 py-1">
+              <div className="flex items-center gap-2.5 text-xs text-slate-700 font-medium">
+                <div className="w-4 h-4 rounded-full bg-blue-100 text-blue-600 flex items-center justify-center shrink-0">
                   <CheckCircle2 className="w-3 h-3" />
-                  Ready
-                </span>
+                </div>
+                <span>Fills verified application fields directly from your profile</span>
               </div>
-            ) : null}
-
-            {/* Exactly 2 Clear Options */}
-            <div className="grid grid-cols-1 gap-3 pt-1">
-              {/* Option 1: Apply Automatically */}
-              <button
-                type="button"
-                onClick={handleAutomatedApply}
-                disabled={isApplyingAutomated || isApplyingManual || !activeResume}
-                className="p-4 rounded-2xl border-2 border-blue-600 bg-gradient-to-br from-blue-50/80 via-indigo-50/30 to-white hover:shadow-lg hover:shadow-blue-600/15 transition-all text-left flex items-start gap-3.5 disabled:opacity-60"
-              >
-                <div className="p-2.5 rounded-xl bg-blue-600 text-white shadow-md shadow-blue-600/25 shrink-0">
-                  {isApplyingAutomated ? <Loader2 className="w-5 h-5 animate-spin" /> : <Sparkles className="w-5 h-5" />}
+              <div className="flex items-center gap-2.5 text-xs text-slate-700 font-medium">
+                <div className="w-4 h-4 rounded-full bg-blue-100 text-blue-600 flex items-center justify-center shrink-0">
+                  <CheckCircle2 className="w-3 h-3" />
                 </div>
-
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center gap-2">
-                    <span className="text-sm font-black text-slate-900">
-                      Apply Automatically
-                    </span>
-                    <span className="text-[9px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full bg-blue-600 text-white">
-                      Hands-Free
-                    </span>
-                  </div>
-                  <p className="text-xs text-slate-600 font-medium mt-0.5 leading-relaxed">
-                    Jobvanta checks application requirements, fills verified candidate details, and submits automatically.
-                  </p>
+                <span>Detects any custom questions and alerts you only if needed</span>
+              </div>
+              <div className="flex items-center gap-2.5 text-xs text-slate-700 font-medium">
+                <div className="w-4 h-4 rounded-full bg-blue-100 text-blue-600 flex items-center justify-center shrink-0">
+                  <CheckCircle2 className="w-3 h-3" />
                 </div>
-              </button>
+                <span>Live tracking console shows every step in real-time</span>
+              </div>
+            </div>
 
-              {/* Option 2: Apply Manually */}
+            {/* Daily Usage Quota */}
+            <div className="flex items-center justify-between text-[11px] font-bold text-slate-500 px-1">
+              <span>Today&apos;s AI Applications:</span>
+              <span className="text-blue-600 font-black">
+                {usedToday} of {dailyLimit} used
+              </span>
+            </div>
+
+            {/* 🚀 PRIMARY ACTION: 1-Tap Submit Button */}
+            <button
+              type="button"
+              onClick={handleAutomatedApply}
+              disabled={isApplyingAutomated || isApplyingManual || !activeResume}
+              className="w-full py-4 px-6 rounded-2xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white font-black text-sm shadow-xl shadow-blue-600/30 transition-all hover:scale-[1.01] active:scale-[0.99] flex items-center justify-center gap-2 disabled:opacity-70 cursor-pointer"
+            >
+              {isApplyingAutomated ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>Launching AI Auto-Apply...</span>
+                </>
+              ) : (
+                <>
+                  <Zap className="w-4 h-4 fill-white" />
+                  <span>Submit Application with AI</span>
+                </>
+              )}
+            </button>
+
+            {/* Secondary Manual Option (Discreet Link) */}
+            <div className="text-center pt-1 border-t border-slate-100">
               <button
                 type="button"
                 onClick={handleManualApply}
                 disabled={isApplyingAutomated || isApplyingManual}
-                className="p-4 rounded-2xl border border-slate-200 hover:border-slate-300 bg-white hover:bg-slate-50 transition-all text-left flex items-start gap-3.5 disabled:opacity-60"
+                className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-400 hover:text-slate-700 transition-colors cursor-pointer py-1"
               >
-                <div className="p-2.5 rounded-xl bg-slate-100 text-slate-600 shrink-0">
-                  {isApplyingManual ? <Loader2 className="w-5 h-5 animate-spin" /> : <ExternalLink className="w-5 h-5" />}
-                </div>
-
-                <div className="flex-1 min-w-0">
-                  <span className="text-sm font-black text-slate-900">
-                    Apply Manually
-                  </span>
-                  <p className="text-xs text-slate-500 font-medium mt-0.5 leading-relaxed">
-                    Open the employer&apos;s application page in a new browser tab and track it in your application history.
-                  </p>
-                </div>
+                <span>Prefer to apply by hand? Open on {job.platform ? job.platform.toUpperCase() : "employer site"}</span>
+                <ExternalLink className="w-3 h-3" />
               </button>
             </div>
+
           </div>
         </motion.div>
       </div>

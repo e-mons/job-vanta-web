@@ -53,10 +53,10 @@ export default function UpgradeModal({
           : "Create Unlimited Resumes without Limits";
       case 'ai_apply_limit':
         return normalizedTier === 'pro'
-          ? "Expand to 25 AI Applies Daily"
-          : "Unlock Unlimited AI Job Applies";
+          ? "Apply to 15 Jobs Daily with Pro"
+          : "Supercharge with 50 AI Applies Daily";
       case 'prepare_me':
-        return "Unlock Prepare Me Interview Intelligence";
+        return "Unlock Role Interview Coach & Practice";
       default:
         return `Accelerate Your Career with ${targetPlan.name}`;
     }
@@ -67,13 +67,13 @@ export default function UpgradeModal({
       case 'resume_limit':
         return normalizedTier === 'pro'
           ? "The Free plan includes 1 resume. Upgrade to Pro to create up to 5 resumes, tailor for multiple roles, and unlock interview prep."
-          : "You've reached the 5-resume Pro limit. Upgrade to Unlimited for unrestricted resume creations and continuous role tailoring.";
+          : "You've reached the 5-resume Pro limit. Upgrade to Career Accelerator for unrestricted resume creations and continuous role tailoring.";
       case 'ai_apply_limit':
         return normalizedTier === 'pro'
-          ? "You've completed your 2 daily Free AI applications. Upgrade to Pro for 25 AI applications every single day!"
-          : "You've reached the 25 daily AI application limit. Upgrade to Unlimited for truly limitless daily job applications!";
+          ? "You've used your 3 free trial applications. Upgrade to Job Hunter Pro ($19/mo) for 15 applications every day (~450/month) + role-specific interview coaching."
+          : "Upgrade to Career Accelerator ($49/mo) for 50 applications every day (~1,500/month fair-use) + AI voice interview simulator!";
       case 'prepare_me':
-        return "Prepare Me is exclusively available on Pro and Unlimited plans. Get job-specific predicted questions, STAR delivery coaching, and risk radar analysis.";
+        return "Interview Coach is exclusively available on Pro and Accelerator plans. Get job-specific predicted questions, audio voice coaching, and job match tips.";
       default:
         return targetPlan.description;
     }
@@ -176,7 +176,7 @@ export default function UpgradeModal({
                       <Zap className="w-4 h-4 text-indigo-600" />
                     </div>
                     <span className="text-xs font-bold text-slate-800">
-                      {normalizedTier === 'unlimited' ? 'Unlimited AI Applies' : '25 AI Applies / day'}
+                      {normalizedTier === 'unlimited' ? '50 AI Applies / day' : '15 AI Applies / day'}
                     </span>
                   </div>
 

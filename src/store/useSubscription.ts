@@ -25,12 +25,15 @@ export interface UserDailyUsage {
     resumes: number | 'unlimited';
     dailyAIApplies: number | 'unlimited';
     prepareMe: boolean;
+    freeInterviewSessions?: number | 'unlimited';
   };
   usage: {
     resumesCreated: number;
     resumesRemaining: number | 'unlimited';
     aiAppliesUsedToday: number;
     aiAppliesRemainingToday: number | 'unlimited';
+    freeInterviewSessionsUsed?: number;
+    freeInterviewSessionsRemaining?: number | 'unlimited';
     isUnlimited: boolean;
   };
 }
