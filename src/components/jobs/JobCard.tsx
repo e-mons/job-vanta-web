@@ -409,6 +409,7 @@ export default function JobCard({
         isOpen={isUpgradeModalOpen}
         onClose={() => setIsUpgradeModalOpen(false)}
         reason="Unlock instant 1-tap direct applications and priority AI interview prep!"
+        returnPath={typeof window !== 'undefined' ? `${window.location.pathname}?openApplyModal=${job.id}` : undefined}
       />
     </>
   );

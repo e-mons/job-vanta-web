@@ -35,7 +35,13 @@ export default async function PreviewPage({
         body { background: transparent !important; margin: 0; padding: 0; overflow-y: auto; overflow-x: hidden; }
         ::-webkit-scrollbar { display: none; }
       `}} />
-      <HTMLPreview data={resume.content} templateId={templateId} autoScale={true} />
+      <HTMLPreview 
+        data={resume.content} 
+        templateId={templateId} 
+        autoScale={true} 
+        editable={true} 
+        isWebView={true} 
+      />
     </div>
   );
 }

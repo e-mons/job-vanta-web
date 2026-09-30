@@ -38,6 +38,7 @@ import { toast } from "sonner";
 import { useSubscriptionStore } from "@/store/useSubscription";
 import UpgradeModal from "@/components/shared/UpgradeModal";
 import { FormFieldDefinition } from "@/services/automation/browserbaseService";
+import HTMLPreview from "@/components/builder/Preview/HTMLPreview";
 
 const ALL_PLATFORMS: { id: JobPlatform; name: string }[] = [
   { id: "greenhouse", name: "Greenhouse" },
@@ -223,6 +224,22 @@ function JobsPageContent() {
 
     return () => clearInterval(interval);
   }, [hasActiveApplications, loadUserApplications]);
+
+  useEffect(() => {
+    const applyJobIdParam = searchParams.get('openApplyModal');
+    if (applyJobIdParam && searchResults.length > 0) {
+      const job = searchResults.find(j => j.id === applyJobIdParam);
+      if (job) {
+        setSelectedApplyJob(job);
+        setIsApplyModalOpen(true);
+        // Clean URL to prevent re-opening on refresh
+        const newUrl = new URL(window.location.href);
+        newUrl.searchParams.delete('openApplyModal');
+        newUrl.searchParams.delete('payment');
+        window.history.replaceState({}, '', newUrl.toString());
+      }
+    }
+  }, [searchParams, searchResults]);
 
   // Auto-detect client location helper
   const detectUserLocation = async (): Promise<string> => {
@@ -494,15 +511,31 @@ function JobsPageContent() {
                             key={resume.id}
                             type="button"
                             onClick={() => handleSelectResume(resume)}
-                            className={`w-full flex items-center justify-between p-2.5 rounded-xl text-left text-xs font-bold transition-colors ${
-                              isCurrent ? "bg-blue-50 text-blue-700 font-black" : "text-slate-700 hover:bg-slate-50"
+                            className={`w-full flex items-center gap-3 p-2 rounded-xl text-left transition-colors border ${
+                              isCurrent ? "bg-blue-50 border-blue-200" : "bg-white border-transparent hover:bg-slate-50 hover:border-slate-200"
                             }`}
                           >
-                            <div className="flex items-center gap-2 truncate pr-2">
-                              <FileText className={`w-3.5 h-3.5 shrink-0 ${isCurrent ? "text-blue-600" : "text-slate-400"}`} />
-                              <span className="truncate">{resume.title || "Untitled Resume"}</span>
+                            <div className="w-12 h-16 rounded overflow-hidden relative shrink-0 border border-slate-200 bg-white">
+                              <div className="absolute top-0 left-1/2 -translate-x-1/2 origin-top scale-[0.055] w-[210mm] h-[297mm] pointer-events-none">
+                                <HTMLPreview 
+                                  data={resume.content} 
+                                  templateId={resume.template_id || 'modern'} 
+                                />
+                              </div>
                             </div>
-                            {isCurrent && <Check className="w-4 h-4 text-blue-600 shrink-0" />}
+                            <div className="flex flex-col flex-1 overflow-hidden">
+                              <span className={`text-xs font-bold truncate ${isCurrent ? "text-blue-700" : "text-slate-700"}`}>
+                                {resume.title || "Untitled Resume"}
+                              </span>
+                              <span className="text-[10px] text-slate-400 font-medium truncate mt-0.5">
+                                {resume.content?.skills?.slice(0, 4).join(', ') || 'No skills listed'}
+                              </span>
+                            </div>
+                            {isCurrent && (
+                              <div className="w-5 h-5 rounded-full bg-blue-600 flex items-center justify-center shrink-0">
+                                <Check className="w-3 h-3 text-white" />
+                              </div>
+                            )}
                           </button>
                         );
                       })}

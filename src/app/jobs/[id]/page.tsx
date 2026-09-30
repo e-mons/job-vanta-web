@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { useParams, useRouter } from "next/navigation";
+import { useParams, useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { motion, AnimatePresence } from "framer-motion";
 import { 
@@ -84,6 +84,19 @@ export default function JobDetailsPage() {
       setSelectedResume(userResumes[0]);
     }
   }, [userResumes, selectedResume]);
+
+  const searchParams = useSearchParams();
+  useEffect(() => {
+    const applyJobIdParam = searchParams.get('openApplyModal');
+    if (applyJobIdParam && selectedJob && selectedJob.id === applyJobIdParam) {
+      setIsApplyModalOpen(true);
+      // Clean URL to prevent re-opening on refresh
+      const newUrl = new URL(window.location.href);
+      newUrl.searchParams.delete('openApplyModal');
+      newUrl.searchParams.delete('payment');
+      window.history.replaceState({}, '', newUrl.toString());
+    }
+  }, [searchParams, selectedJob]);
 
   const handleTailorResume = () => {
     if (!selectedJob) return;

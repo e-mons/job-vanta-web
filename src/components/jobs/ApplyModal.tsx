@@ -380,6 +380,7 @@ export default function ApplyModal({
         targetTier={upgradeTargetTier}
         reason={upgradeReason}
         featureContext={upgradeContext}
+        returnPath={typeof window !== 'undefined' ? `${window.location.pathname}?openApplyModal=${job?.id}` : undefined}
       />
     </>
   );

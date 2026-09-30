@@ -172,7 +172,6 @@ function BuilderEditContent() {
   const [isSavingCL, setIsSavingCL] = useState(false);
 
   // AI Resume Generator State
-  const [showAIPrompt, setShowAIPrompt] = useState(searchParams.get('source') === 'scratch');
   const [aiPrompt, setAiPrompt] = useState("I am a marketing manager with 6 years of experience. I previously worked at Tech Innovators and Global Solutions. I am skilled in SEO, content strategy, and team leadership. Generate a professional resume for me.");
   const [isGeneratingResume, setIsGeneratingResume] = useState(false);
 
@@ -296,7 +295,6 @@ function BuilderEditContent() {
           fetchUserResumes();
         });
       }
-      setShowAIPrompt(false);
       toast.success("Resume generated successfully!");
     } catch (err: any) {
       console.error(err);
@@ -813,24 +811,24 @@ function BuilderEditContent() {
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col font-sans">
       {/* Top Bar */}
-      <header className="h-20 border-b border-slate-200/60 bg-white/90 backdrop-blur-2xl flex items-center justify-between px-8 z-30 sticky top-0 shadow-sm shadow-slate-200/50">
-        <div className="flex items-center gap-6">
-          <Link href="/builder" className="group flex items-center gap-2 px-3 py-2 rounded-2xl hover:bg-slate-50 transition-all">
-            <ChevronLeft className="w-5 h-5 text-slate-400 group-hover:text-blue-600 group-hover:-translate-x-1 transition-all" />
-            <span className="text-sm font-bold text-slate-500 group-hover:text-slate-900 transition-colors">Back</span>
+      <header className="h-16 border-b border-slate-200/60 bg-white/90 backdrop-blur-2xl flex items-center justify-between px-6 z-30 sticky top-0 shadow-sm shadow-slate-200/50">
+        <div className="flex items-center gap-4">
+          <Link href="/builder" className="group flex items-center gap-1.5 px-2 py-1.5 rounded-lg hover:bg-slate-50 transition-all">
+            <ChevronLeft className="w-4 h-4 text-slate-400 group-hover:text-blue-600 group-hover:-translate-x-1 transition-all" />
+            <span className="text-xs font-bold text-slate-500 group-hover:text-slate-900 transition-colors">Back</span>
           </Link>
-          <div className="h-8 w-px bg-slate-200" />
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-blue-600 to-indigo-600 flex items-center justify-center shadow-lg shadow-blue-500/20">
-              <FileText className="w-5 h-5 text-white" />
+          <div className="h-6 w-px bg-slate-200" />
+          <div className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-blue-600 to-indigo-600 flex items-center justify-center shadow-lg shadow-blue-500/20">
+              <FileText className="w-4 h-4 text-white" />
             </div>
             <div className="flex flex-col">
-              <span className="text-sm font-black tracking-tight flex items-center gap-1">
+              <span className="text-xs font-black tracking-tight flex items-center gap-1">
                 JobVanta <span className="text-slate-400 font-medium">|</span> <span className="text-slate-500 font-bold">Resume Editor</span>
               </span>
-              <div className="flex items-center gap-2">
-                <div className={`w-1.5 h-1.5 rounded-full ${lastSaved ? 'bg-emerald-500' : 'bg-orange-500 animate-pulse'}`} />
-                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">
+              <div className="flex items-center gap-1.5">
+                <div className={`w-1 h-1 rounded-full ${lastSaved ? 'bg-emerald-500' : 'bg-orange-500 animate-pulse'}`} />
+                <span className="text-[9px] font-bold text-slate-400 uppercase tracking-widest">
                   {lastSaved ? 'Saved to cloud' : 'Syncing changes...'}
                 </span>
               </div>
@@ -838,22 +836,22 @@ function BuilderEditContent() {
           </div>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2">
           {premium ? (
-            <div className="px-4 py-2 rounded-2xl bg-blue-50 border border-blue-100 flex items-center gap-2">
-              <ShieldCheck className="w-4 h-4 text-blue-600" />
-              <span className="text-xs font-bold text-blue-700 uppercase tracking-wider">Premium Access</span>
+            <div className="px-3 py-1.5 rounded-lg bg-blue-50 border border-blue-100 flex items-center gap-1.5">
+              <ShieldCheck className="w-3.5 h-3.5 text-blue-600" />
+              <span className="text-[10px] font-bold text-blue-700 uppercase tracking-wider">Premium</span>
             </div>
           ) : (
-            <div className="px-4 py-2 rounded-2xl bg-slate-50 border border-slate-200 flex items-center gap-2">
-              <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">{userResumes.length}/2 Resumes Used</span>
+            <div className="px-3 py-1.5 rounded-lg bg-slate-50 border border-slate-200 flex items-center gap-1.5">
+              <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">{userResumes.length}/2 Resumes</span>
             </div>
           )}
           
           {/* Traffic Light Score Pill */}
           <button
             onClick={() => handleTabSwitch('optimize')}
-            className={`px-3 py-1.5 sm:px-4 sm:py-2 rounded-2xl border flex items-center gap-2.5 transition-all shadow-sm active:scale-95 group ${
+            className={`px-2.5 py-1 sm:px-3 sm:py-1.5 rounded-lg border flex items-center gap-2 transition-all shadow-sm active:scale-95 group ${
               displayScore >= 80 
                 ? 'bg-emerald-50/80 border-emerald-200 text-emerald-800 hover:bg-emerald-100 hover:border-emerald-300'
                 : displayScore >= 50
@@ -862,23 +860,23 @@ function BuilderEditContent() {
             }`}
             title={`Resume Score: ${displayScore}/100. Click to view checklist fixes!`}
           >
-            <div className="relative flex items-center justify-center w-7 h-7 sm:w-8 sm:h-8 shrink-0">
+            <div className="relative flex items-center justify-center w-6 h-6 shrink-0">
               <svg className="w-full h-full transform -rotate-90">
-                <circle cx="16" cy="16" r="13" stroke="currentColor" strokeWidth="3" fill="transparent" className="opacity-15" />
-                <circle cx="16" cy="16" r="13" stroke="currentColor" strokeWidth="3" fill="transparent"
-                  strokeDasharray={81.6}
-                  strokeDashoffset={81.6 - (81.6 * displayScore) / 100}
+                <circle cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="2.5" fill="transparent" className="opacity-15" />
+                <circle cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="2.5" fill="transparent"
+                  strokeDasharray={62.8}
+                  strokeDashoffset={62.8 - (62.8 * displayScore) / 100}
                   className={`${displayScore >= 80 ? 'text-emerald-500' : displayScore >= 50 ? 'text-amber-500' : 'text-rose-500'} transition-all duration-700`}
                 />
               </svg>
-              <span className="absolute text-[10px] sm:text-xs font-black">{displayScore}</span>
+              <span className="absolute text-[9px] font-black">{displayScore}</span>
             </div>
             <div className="hidden md:flex flex-col text-left">
-              <span className="text-[9px] font-black uppercase tracking-wider opacity-70">
+              <span className="text-[8px] font-black uppercase tracking-wider opacity-70">
                 {displayScore >= 80 ? '🟢 Ready' : displayScore >= 50 ? '🟡 Almost Ready' : '🔴 Needs Fixes'}
               </span>
-              <span className="text-[11px] font-black leading-tight flex items-center gap-1">
-                Score: {displayScore}/100 <ArrowRight className="w-3 h-3 group-hover:translate-x-0.5 transition-transform" />
+              <span className="text-[10px] font-black leading-tight flex items-center gap-1">
+                Score: {displayScore}/100 <ArrowRight className="w-2.5 h-2.5 group-hover:translate-x-0.5 transition-transform" />
               </span>
             </div>
           </button>
@@ -887,13 +885,13 @@ function BuilderEditContent() {
           <button
             onClick={handleFullAutoFix}
             disabled={isAutoFixing}
-            className="px-5 py-2.5 sm:py-3 rounded-2xl bg-gradient-to-r from-indigo-600 via-purple-600 to-blue-600 hover:from-indigo-700 hover:to-blue-700 text-white font-extrabold text-xs sm:text-sm shadow-lg shadow-purple-600/20 transition-all flex items-center gap-2 active:scale-95 disabled:opacity-50"
+            className="px-3.5 py-1.5 sm:py-2 rounded-lg bg-gradient-to-r from-indigo-600 via-purple-600 to-blue-600 hover:from-indigo-700 hover:to-blue-700 text-white font-extrabold text-[11px] sm:text-xs shadow-sm shadow-purple-600/20 transition-all flex items-center gap-1.5 active:scale-95 disabled:opacity-50"
             title="AI will polish bullet points and action verbs across your whole resume in 1 click"
           >
             {isAutoFixing ? (
-              <><Loader2 className="w-4 h-4 animate-spin" /> Polishing...</>
+              <><Loader2 className="w-3.5 h-3.5 animate-spin" /> Polishing...</>
             ) : (
-              <><Sparkles className="w-4 h-4 text-amber-300" /> ✨ Make It Perfect</>
+              <><Sparkles className="w-3.5 h-3.5 text-amber-300" /> ✨ Make It Perfect</>
             )}
           </button>
 
@@ -901,15 +899,15 @@ function BuilderEditContent() {
             <>
               <button 
                 onClick={handleGetMatchingJobs}
-                className="px-5 py-2.5 sm:py-3 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-500 text-white font-black text-xs sm:text-sm hover:from-emerald-600 hover:to-teal-600 hover:shadow-xl hover:shadow-emerald-500/20 transition-all duration-300 flex items-center gap-2 active:scale-95"
+                className="px-3.5 py-1.5 sm:py-2 rounded-lg bg-gradient-to-r from-emerald-500 to-teal-500 text-white font-black text-[11px] sm:text-xs hover:from-emerald-600 hover:to-teal-600 hover:shadow-md hover:shadow-emerald-500/20 transition-all duration-300 flex items-center gap-1.5 active:scale-95"
               >
-                <Target className="w-4 h-4" /> Find Matching Jobs
+                <Target className="w-3.5 h-3.5" /> Find Matching Jobs
               </button>
               <button 
                 onClick={handleExportPDF}
-                className="px-5 py-2.5 sm:py-3 rounded-2xl bg-slate-900 text-white font-black text-xs sm:text-sm hover:bg-slate-800 hover:shadow-xl transition-all duration-300 flex items-center gap-2 active:scale-95"
+                className="px-3.5 py-1.5 sm:py-2 rounded-lg bg-slate-900 text-white font-black text-[11px] sm:text-xs hover:bg-slate-800 hover:shadow-md transition-all duration-300 flex items-center gap-1.5 active:scale-95"
               >
-                <Download className="w-4 h-4" /> Export PDF
+                <Download className="w-3.5 h-3.5" /> Export PDF
               </button>
             </>
           )}
@@ -1158,8 +1156,7 @@ function BuilderEditContent() {
 
             {/* Step 1: Edit Resume / Completed: Full Editor */}
             {(onboardingStatus === 'step_1_edit' || (!isOnboarding && activeTab === 'edit')) && (<>
-              {/* AI Resume Generator (Scratch only) */}
-              {showAIPrompt && (
+              {/* AI Resume Generator (Always Available) */}
                 <div className="mb-12 p-8 rounded-[32px] bg-white border-2 border-indigo-100 shadow-xl relative overflow-hidden group">
                   <div className="absolute top-0 right-0 w-64 h-64 bg-indigo-50/50 rounded-full -translate-y-1/2 translate-x-1/2 blur-3xl pointer-events-none" />
                   <div className="relative z-10 space-y-6">
@@ -1196,7 +1193,6 @@ function BuilderEditContent() {
                     </div>
                   </div>
                 </div>
-              )}
 
               {/* Template Selection CTA */}
               <div className="mb-12 p-8 rounded-[32px] bg-gradient-to-br from-blue-600 to-indigo-700 text-white shadow-2xl shadow-blue-500/20 relative overflow-hidden group">
@@ -2445,7 +2441,13 @@ function BuilderEditContent() {
                 minHeight: `calc(297mm * ${zoomScale})`
               }}
             >
-              <HTMLPreview data={data} templateId={templateId} scale={zoomScale} />
+              <HTMLPreview 
+                data={data} 
+                templateId={templateId} 
+                scale={zoomScale} 
+                editable={true} 
+                onUpdate={setResumeData} 
+              />
             </div>
 
             {isPreviewMode === 'pdf' && (
@@ -2822,7 +2824,13 @@ function BuilderEditContent() {
 
           <div className="flex-1 overflow-auto py-4 flex items-start justify-center">
             <div className="bg-white rounded-lg shadow-2xl overflow-hidden max-w-full">
-              <HTMLPreview data={data} templateId={templateId} autoScale={true} />
+              <HTMLPreview 
+                data={data} 
+                templateId={templateId} 
+                autoScale={true} 
+                editable={true} 
+                onUpdate={setResumeData} 
+              />
             </div>
           </div>
         </div>
