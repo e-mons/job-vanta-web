@@ -64,6 +64,7 @@ export const viewport = {
 import { Toaster } from "sonner";
 import FloatingChatbot from "@/components/shared/FloatingChatbot";
 import AppInitializer from "@/components/shared/AppInitializer";
+import AuthHashHandler from "@/components/auth/AuthHashHandler";
 
 export default function RootLayout({
   children,
@@ -101,6 +102,7 @@ export default function RootLayout({
       </head>
       <body className={`${inter.variable} ${outfit.variable} font-sans min-h-screen bg-white text-slate-900 antialiased`}>
         <AppInitializer />
+        <AuthHashHandler />
         {children}
         <Toaster richColors position="top-right" closeButton />
         <FloatingChatbot />

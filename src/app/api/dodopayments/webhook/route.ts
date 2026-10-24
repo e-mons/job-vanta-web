@@ -48,9 +48,18 @@ export async function POST(req: Request) {
         // Note: Dodo uses slightly different objects, assuming standard subscription event shape
         const rawPlanId = event.data.product_id || (event.data.product_cart && event.data.product_cart[0]?.product_id);
         let resolvedPlanId = "pro";
-        if (rawPlanId === "pdt_0NewgKeXYMkBEofXpxy9Z" || rawPlanId === "unlimited" || rawPlanId === "enterprise") {
+        if (
+          rawPlanId === "pdt_0NqOHdBLk0mXOwlVKsvuu" ||
+          rawPlanId === "pdt_0NewgKeXYMkBEofXpxy9Z" ||
+          rawPlanId === "unlimited" ||
+          rawPlanId === "enterprise"
+        ) {
           resolvedPlanId = "unlimited";
-        } else if (rawPlanId === "pdt_0Newfu26VwAPCKJBoT8z5" || rawPlanId === "pro") {
+        } else if (
+          rawPlanId === "pdt_0NqOH0eHaZwO6jYa8QIrG" ||
+          rawPlanId === "pdt_0Newfu26VwAPCKJBoT8z5" ||
+          rawPlanId === "pro"
+        ) {
           resolvedPlanId = "pro";
         } else if (rawPlanId) {
           resolvedPlanId = rawPlanId;

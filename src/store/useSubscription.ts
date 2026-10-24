@@ -123,10 +123,19 @@ export const useSubscriptionStore = create<SubscriptionState>((set, get) => ({
     if (usage?.planTier) return usage.planTier;
     if (status !== 'active' && status !== 'trialing') return 'free';
     
-    if (planId === 'pdt_0NewgKeXYMkBEofXpxy9Z' || planId === 'unlimited' || planId === 'enterprise') {
+    if (
+      planId === 'pdt_0NqOHdBLk0mXOwlVKsvuu' ||
+      planId === 'pdt_0NewgKeXYMkBEofXpxy9Z' ||
+      planId === 'unlimited' ||
+      planId === 'enterprise'
+    ) {
       return 'unlimited';
     }
-    if (planId === 'pdt_0Newfu26VwAPCKJBoT8z5' || planId === 'pro') {
+    if (
+      planId === 'pdt_0NqOH0eHaZwO6jYa8QIrG' ||
+      planId === 'pdt_0Newfu26VwAPCKJBoT8z5' ||
+      planId === 'pro'
+    ) {
       return 'pro';
     }
 

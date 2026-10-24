@@ -7,15 +7,39 @@ export async function GET(request: Request) {
   const code = searchParams.get('code');
   const next = searchParams.get('next') ?? '/dashboard';
 
+  // Check for mobile redirect target (e.g. Expo Go or native deep link relay)
+  const rawMobileRedirect = searchParams.get('redirect_to_mobile') || searchParams.get('return_to');
+  const isNextMobile = next.startsWith('jobvanta://') || next.startsWith('exp://');
+  const mobileRedirect = rawMobileRedirect || (isNextMobile ? next : null);
+
   // Check if there is an auth error from the OAuth provider
   const authError = searchParams.get('error');
   const errorDesc = searchParams.get('error_description');
 
   if (authError) {
     console.error(`[Auth Callback] OAuth provider error: ${authError} - ${errorDesc}`);
+    if (mobileRedirect) {
+      const sep = mobileRedirect.includes('?') ? '&' : '?';
+      return NextResponse.redirect(
+        `${mobileRedirect}${sep}error=${encodeURIComponent(authError)}&error_description=${encodeURIComponent(errorDesc || '')}`
+      );
+    }
     return NextResponse.redirect(
       `${origin}/login?message=${encodeURIComponent(errorDesc || authError)}`
     );
+  }
+
+  // Handle mobile relay: forward code directly to mobile app so the mobile client can exchange it using its PKCE code_verifier
+  if (mobileRedirect) {
+    console.log(`[Auth Callback] Forwarding OAuth callback to mobile: ${mobileRedirect}`);
+    const sep = mobileRedirect.includes('?') ? '&' : '?';
+    if (code) {
+      return NextResponse.redirect(`${mobileRedirect}${sep}code=${encodeURIComponent(code)}`);
+    } else {
+      return NextResponse.redirect(
+        `${mobileRedirect}${sep}error=missing_code&error_description=${encodeURIComponent('No authorization code provided')}`
+      );
+    }
   }
 
   if (code) {
@@ -101,9 +125,16 @@ export async function GET(request: Request) {
         }
       }
 
-      const destination = next.startsWith('/') ? next : `/${next}`;
-      console.log(`[Auth Callback] Success exchanging code for session, redirecting to: ${destination}`);
-      return NextResponse.redirect(`${origin}${destination}`);
+      let destinationUrl = `${origin}/dashboard`;
+      if (next.startsWith('http://') || next.startsWith('https://')) {
+        destinationUrl = next;
+      } else if (next.startsWith('/')) {
+        destinationUrl = `${origin}${next}`;
+      } else {
+        destinationUrl = `${origin}/${next}`;
+      }
+      console.log(`[Auth Callback] Success exchanging code for session, redirecting to: ${destinationUrl}`);
+      return NextResponse.redirect(destinationUrl);
     } else {
       console.error('[Auth Callback] Code exchange error:', error);
       return NextResponse.redirect(

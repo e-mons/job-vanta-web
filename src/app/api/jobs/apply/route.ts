@@ -116,12 +116,14 @@ export async function POST(req: NextRequest) {
       let tier: "free" | "pro" | "unlimited" = "free";
       if (isActive) {
         if (
+          subData?.plan_id === "pdt_0NqOHdBLk0mXOwlVKsvuu" ||
           subData?.plan_id === "pdt_0NewgKeXYMkBEofXpxy9Z" ||
           subData?.plan_id === "unlimited" ||
           subData?.plan_id === "enterprise"
         ) {
           tier = "unlimited";
         } else if (
+          subData?.plan_id === "pdt_0NqOH0eHaZwO6jYa8QIrG" ||
           subData?.plan_id === "pdt_0Newfu26VwAPCKJBoT8z5" ||
           subData?.plan_id === "pro"
         ) {

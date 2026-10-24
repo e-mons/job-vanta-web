@@ -19,7 +19,21 @@ import FAQ from '@/components/landing/FAQ';
 import CTA from '@/components/landing/CTA';
 import Footer from '@/components/landing/Footer';
 
-export default async function Home() {
+export default async function Home(props: {
+  searchParams?: Promise<{ code?: string; error?: string; error_description?: string; redirect_to_mobile?: string }>;
+}) {
+  const searchParams = await props.searchParams;
+
+  // If OAuth callback landed on the root page due to GoTrue site_url fallback, forward immediately to /auth/callback
+  if (searchParams?.code) {
+    const mobileParam = searchParams.redirect_to_mobile ? `&redirect_to_mobile=${encodeURIComponent(searchParams.redirect_to_mobile)}` : '';
+    redirect(`/auth/callback?code=${encodeURIComponent(searchParams.code)}${mobileParam}`);
+  }
+
+  if (searchParams?.error) {
+    redirect(`/login?message=${encodeURIComponent(searchParams.error_description || searchParams.error)}`);
+  }
+
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
 

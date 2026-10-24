@@ -43,16 +43,22 @@ export async function GET() {
     let planTier: "free" | "pro" | "unlimited" = "free";
     if (isActive) {
       if (
+        planId === "pdt_0NqOHdBLk0mXOwlVKsvuu" ||
         planId === "pdt_0NewgKeXYMkBEofXpxy9Z" ||
         planId === "unlimited" ||
         planId === "enterprise"
       ) {
         planTier = "unlimited";
       } else if (
+        planId === "pdt_0NqOH0eHaZwO6jYa8QIrG" ||
         planId === "pdt_0Newfu26VwAPCKJBoT8z5" ||
         planId === "pro"
       ) {
         planTier = "pro";
+      } else {
+        const matched = PLANS.find(p => p.priceId === planId || p.id === planId);
+        if (matched?.id === 'unlimited') planTier = 'unlimited';
+        else if (matched?.id === 'pro') planTier = 'pro';
       }
     }
 

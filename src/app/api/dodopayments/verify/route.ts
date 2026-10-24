@@ -95,9 +95,18 @@ async function syncPaymentForUser(
     : (foundSubscription?.product_id);
   
   let resolvedPlanId = "pro";
-  if (rawProductId === "pdt_0NewgKeXYMkBEofXpxy9Z" || rawProductId === "unlimited" || rawProductId === "enterprise") {
+  if (
+    rawProductId === "pdt_0NqOHdBLk0mXOwlVKsvuu" ||
+    rawProductId === "pdt_0NewgKeXYMkBEofXpxy9Z" ||
+    rawProductId === "unlimited" ||
+    rawProductId === "enterprise"
+  ) {
     resolvedPlanId = "unlimited";
-  } else if (rawProductId === "pdt_0Newfu26VwAPCKJBoT8z5" || rawProductId === "pro") {
+  } else if (
+    rawProductId === "pdt_0NqOH0eHaZwO6jYa8QIrG" ||
+    rawProductId === "pdt_0Newfu26VwAPCKJBoT8z5" ||
+    rawProductId === "pro"
+  ) {
     resolvedPlanId = "pro";
   } else {
     const matchedPlan = PLANS.find(p => p.priceId === rawProductId || p.id === rawProductId);

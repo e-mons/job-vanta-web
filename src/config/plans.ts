@@ -42,7 +42,7 @@ export const PLANS: Plan[] = [
     id: 'pro',
     name: 'Job Hunter Pro',
     price: '19',
-    priceId: 'pdt_0Newfu26VwAPCKJBoT8z5',
+    priceId: 'pdt_0NqOH0eHaZwO6jYa8QIrG',
     description: 'Most popular for active job seekers landing offers fast',
     features: [
       'Up to 5 Tailored Resumes & CVs',
@@ -62,7 +62,7 @@ export const PLANS: Plan[] = [
     id: 'unlimited',
     name: 'Career Accelerator',
     price: '49',
-    priceId: 'pdt_0NewgKeXYMkBEofXpxy9Z',
+    priceId: 'pdt_0NqOHdBLk0mXOwlVKsvuu',
     description: 'Maximum automation, high-volume applies, and voice coaching',
     features: [
       'Unlimited Resumes & Role Tailoring',

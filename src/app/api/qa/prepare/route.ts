@@ -36,6 +36,8 @@ export async function POST(req: NextRequest) {
 
     const isActive = subData?.status === "active" || subData?.status === "trialing";
     const isPaidTier = isActive && (
+      subData?.plan_id === "pdt_0NqOH0eHaZwO6jYa8QIrG" ||
+      subData?.plan_id === "pdt_0NqOHdBLk0mXOwlVKsvuu" ||
       subData?.plan_id === "pdt_0Newfu26VwAPCKJBoT8z5" ||
       subData?.plan_id === "pdt_0NewgKeXYMkBEofXpxy9Z" ||
       subData?.plan_id === "pro" ||
