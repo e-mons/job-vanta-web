@@ -1,10 +1,18 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireAdminPermission } from "@/services/admin/adminAuthService";
-import { AdminFinancialService } from "@/services/admin/adminFinancialService";
+import { requireAdminRole } from "@/services/admin/adminAuthService";
+import {
+  AdminCommercialError,
+  AdminFinancialService,
+} from "@/services/admin/adminFinancialService";
+import { ADMIN_SECTION_ROLES, getAdminHttpStatus } from "@/utils/adminRbac";
+import {
+  createPromoSchema,
+  togglePromoSchema,
+} from "@/utils/adminCommercialHelpers";
 
-export async function GET(req: NextRequest) {
+export async function GET() {
   try {
-    await requireAdminPermission();
+    await requireAdminRole(ADMIN_SECTION_ROLES.promos);
 
     const promos = await AdminFinancialService.listPromoCodes();
 
@@ -16,33 +24,42 @@ export async function GET(req: NextRequest) {
     console.error("Admin list promos error:", err);
     return NextResponse.json(
       { error: err.message || "Failed to list promo codes" },
-      { status: err.name === "AdminForbiddenError" ? 403 : 401 }
+      { status: getAdminHttpStatus(err) }
     );
   }
 }
 
 export async function POST(req: NextRequest) {
   try {
-    const adminContext = await requireAdminPermission();
-    const body = await req.json();
+    const adminContext = await requireAdminRole(["super_admin", "platform_admin"]);
 
-    const { code, discountType, discountValue, planId, maxRedemptions, expiresAt } = body;
+    let rawBody: unknown;
+    try {
+      rawBody = await req.json();
+    } catch {
+      return NextResponse.json({ error: "Invalid JSON payload." }, { status: 400 });
+    }
 
-    if (!code || !discountType || discountValue === undefined) {
+    const parsed = createPromoSchema.safeParse(rawBody);
+    if (!parsed.success) {
       return NextResponse.json(
-        { error: "Code, discount type, and discount value are required" },
+        { error: parsed.error.issues[0]?.message || "Invalid promo code details." },
         { status: 400 }
       );
     }
 
+    const { code, discountType, discountValue, planId, maxRedemptions, expiresAt } =
+      parsed.data;
+
     const created = await AdminFinancialService.createPromoCode({
       code,
       discountType,
-      discountValue: Number(discountValue),
-      planId: planId || "all",
-      maxRedemptions: maxRedemptions ? Number(maxRedemptions) : null,
-      expiresAt: expiresAt || null,
+      discountValue,
+      planId,
+      maxRedemptions: maxRedemptions ?? null,
+      expiresAt: expiresAt ?? null,
       adminUserId: adminContext.userId,
+      adminEmail: adminContext.email,
     });
 
     return NextResponse.json({
@@ -50,38 +67,54 @@ export async function POST(req: NextRequest) {
       promo: created,
     });
   } catch (err: any) {
+    if (err instanceof AdminCommercialError && err.code === "PROMO_DUPLICATE") {
+      return NextResponse.json({ error: err.message }, { status: 409 });
+    }
     console.error("Admin create promo error:", err);
     return NextResponse.json(
       { error: err.message || "Failed to create promo code" },
-      { status: err.name === "AdminForbiddenError" ? 403 : 500 }
+      { status: getAdminHttpStatus(err) }
     );
   }
 }
 
 export async function PATCH(req: NextRequest) {
   try {
-    await requireAdminPermission();
-    const body = await req.json();
-    const { id, isActive } = body;
+    const adminContext = await requireAdminRole(["super_admin", "platform_admin"]);
 
-    if (!id || typeof isActive !== "boolean") {
+    let rawBody: unknown;
+    try {
+      rawBody = await req.json();
+    } catch {
+      return NextResponse.json({ error: "Invalid JSON payload." }, { status: 400 });
+    }
+
+    const parsed = togglePromoSchema.safeParse(rawBody);
+    if (!parsed.success) {
       return NextResponse.json(
-        { error: "ID and isActive status are required" },
+        { error: parsed.error.issues[0]?.message || "Invalid promo toggle payload." },
         { status: 400 }
       );
     }
 
-    await AdminFinancialService.togglePromoCode(id, isActive);
+    const { id, isActive } = parsed.data;
+    await AdminFinancialService.togglePromoCode(id, isActive, {
+      adminUserId: adminContext.userId,
+      adminEmail: adminContext.email,
+    });
 
     return NextResponse.json({
       success: true,
       message: `Promo code ${isActive ? "activated" : "deactivated"} successfully.`,
     });
   } catch (err: any) {
+    if (err instanceof AdminCommercialError && err.code === "NOT_FOUND") {
+      return NextResponse.json({ error: err.message }, { status: 404 });
+    }
     console.error("Admin toggle promo error:", err);
     return NextResponse.json(
       { error: err.message || "Failed to toggle promo code" },
-      { status: err.name === "AdminForbiddenError" ? 403 : 500 }
+      { status: getAdminHttpStatus(err) }
     );
   }
 }

@@ -61,13 +61,38 @@ export async function updateSession(request: NextRequest) {
     );
     const isAuthRoute = authRoutes.some((route) => request.nextUrl.pathname === route);
 
+    const isAdminProtectedRoute =
+      request.nextUrl.pathname.startsWith("/admin") &&
+      request.nextUrl.pathname !== "/admin/login";
+
     // Strict Admin Protection: unauthenticated access to /admin/* bounces directly to /admin/login
-    if (request.nextUrl.pathname.startsWith("/admin") && request.nextUrl.pathname !== "/admin/login") {
-      if (!user) {
-        const url = request.nextUrl.clone();
-        url.pathname = "/admin/login";
-        return NextResponse.redirect(url);
+    if (isAdminProtectedRoute && !user) {
+      const url = request.nextUrl.clone();
+      const next = url.pathname + url.search;
+      url.pathname = "/admin/login";
+      url.searchParams.set("next", next);
+      return NextResponse.redirect(url);
+    }
+
+    let needsMfaChallenge = false;
+    if (user && (isProtectedRoute || isAuthRoute || isAdminProtectedRoute)) {
+      try {
+        const { data: aalData } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+        if (aalData?.currentLevel === "aal1" && aalData?.nextLevel === "aal2") {
+          needsMfaChallenge = true;
+        }
+      } catch {
+        // Non-blocking fallback
       }
+    }
+
+    if (user && needsMfaChallenge && isAdminProtectedRoute) {
+      const url = request.nextUrl.clone();
+      const next = url.pathname + url.search;
+      url.pathname = "/admin/login";
+      url.searchParams.set("mfa", "required");
+      url.searchParams.set("next", next);
+      return NextResponse.redirect(url);
     }
 
     if (!user && isProtectedRoute) {
@@ -78,7 +103,16 @@ export async function updateSession(request: NextRequest) {
       return NextResponse.redirect(url);
     }
 
-    if (user && isAuthRoute) {
+    if (user && needsMfaChallenge && isProtectedRoute) {
+      const url = request.nextUrl.clone();
+      const next = url.pathname + url.search;
+      url.pathname = "/login";
+      url.searchParams.set("mfa", "required");
+      url.searchParams.set("next", next);
+      return NextResponse.redirect(url);
+    }
+
+    if (user && isAuthRoute && !needsMfaChallenge) {
       const url = request.nextUrl.clone();
       url.pathname = "/dashboard";
       return NextResponse.redirect(url);

@@ -230,6 +230,8 @@ export interface QAPracticeFeedback {
   };
   overallVerdict: 'ready' | 'nearly_ready' | 'needs_another_try';
   comparisonWithPreviousAttempt?: string | null;
+  followUpQuestion?: string | null;
+  followUpReason?: string | null;
 }
 
 export interface QAPracticeAttempt {
@@ -242,6 +244,7 @@ export interface QAPracticeAttempt {
   user_response: string | null;
   transcript?: string | null;
   audio_storage_path: string | null;
+  audio_url?: string | null;
   score: number | null;
   feedback: QAPracticeFeedback | null;
   truth_status?: QATruthStatus;

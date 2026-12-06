@@ -5,8 +5,9 @@ import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import * as z from "zod";
 import { ArrowRight, Lock, Eye, EyeOff, Loader2, CheckCircle2, ShieldCheck } from "lucide-react";
-import { forgotPassword, verifyRecoveryOtp, resendRecoveryOtp, resetPassword } from "../login/actions";
+import { resetPassword } from "../login/actions";
 import { createClient } from "@/utils/supabase/client";
+import { extractRetryAfterSeconds, classifyAuthError } from "@/utils/authErrors";
 import { useSearchParams, useRouter } from "next/navigation";
 import { OtpCodeInput } from "@/components/auth/OtpCodeInput";
 import Link from "next/link";
@@ -18,8 +19,8 @@ type EmailFormValues = z.infer<typeof emailSchema>;
 
 const passwordSchema = z
   .object({
-    password: z.string().min(6, "Password must be at least 6 characters."),
-    confirmPassword: z.string().min(6, "Please confirm your password."),
+    password: z.string().min(8, "Password must be at least 8 characters."),
+    confirmPassword: z.string().min(8, "Please confirm your password."),
   })
   .refine((data) => data.password === data.confirmPassword, {
     message: "Passwords do not match.",
@@ -30,11 +31,22 @@ type PasswordFormValues = z.infer<typeof passwordSchema>;
 export function ForgotPasswordForm({ message }: { message?: string }) {
   const searchParams = useSearchParams();
   const emailParam = searchParams.get("email") || "";
+  const stepParam = searchParams.get("step") || searchParams.get("initialStep") || "";
+  const cooldownParam = parseInt(searchParams.get("cooldown") || "60", 10);
+  const initialCooldownVal = !Number.isNaN(cooldownParam) && cooldownParam >= 0 ? cooldownParam : 60;
   const router = useRouter();
 
   // Stages: "enter_email" -> "enter_code" -> "new_password" -> "success"
-  const [stage, setStage] = useState<"enter_email" | "enter_code" | "new_password" | "success">("enter_email");
+  const [stage, setStage] = useState<"enter_email" | "enter_code" | "new_password" | "success">(
+    stepParam === "enter_code" && emailParam ? "enter_code" : "enter_email"
+  );
   const [targetEmail, setTargetEmail] = useState<string>(emailParam);
+  const [otpCooldown, setOtpCooldown] = useState<number>(initialCooldownVal);
+  const [otpInfoMessage, setOtpInfoMessage] = useState<string | null>(
+    stepParam === "enter_code" && emailParam
+      ? `A 6-digit recovery code has been requested for ${emailParam}.`
+      : null
+  );
   const [stageError, setStageError] = useState<string | null>(message && message !== "success" ? message : null);
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
@@ -66,7 +78,7 @@ export function ForgotPasswordForm({ message }: { message?: string }) {
     }
   }, [emailParam, setEmailValue]);
 
-  // Stage 1 submit: Request 6-digit recovery code
+  // Stage 1 submit: Request 6-digit recovery code (single authoritative call — no duplicate retry)
   const onEmailSubmit = async (data: EmailFormValues) => {
     setStageError(null);
     try {
@@ -75,31 +87,44 @@ export function ForgotPasswordForm({ message }: { message?: string }) {
       const { error } = await supabase.auth.resetPasswordForEmail(cleanEmail);
 
       if (error) {
-        // Fallback to server action
-        const formData = new FormData();
-        formData.append("email", cleanEmail);
-        const result = await forgotPassword(formData);
-        if (!result.success) {
-          setStageError(result.message || error.message || "Could not send reset code. Please try again.");
+        const isRateLimit =
+          error.status === 429 ||
+          error.code === "over_email_send_rate_limit" ||
+          (error.message || "").toLowerCase().includes("rate") ||
+          (error.message || "").toLowerCase().includes("only request this after");
+
+        if (isRateLimit) {
+          const secs = extractRetryAfterSeconds(error) || 60;
+          setTargetEmail(cleanEmail);
+          setOtpCooldown(secs);
+          setOtpInfoMessage(
+            `A recovery code was recently sent to ${cleanEmail}. Enter it below or wait ${secs}s to resend.`
+          );
+          setStage("enter_code");
           return;
         }
+
+        const classified = classifyAuthError(error, cleanEmail);
+        setStageError(classified.message);
+        return;
       }
 
       setTargetEmail(cleanEmail);
+      setOtpCooldown(60);
+      setOtpInfoMessage(null);
       setStage("enter_code");
     } catch (err: any) {
       setStageError(err?.message || "Could not send reset code. Please try again.");
     }
   };
 
-  // Stage 2 submit: Verify recovery code
+  // Stage 2 submit: Verify recovery code (single call — establishes browser session directly)
   const handleVerifyCode = async (code: string) => {
     setStageError(null);
     try {
       const cleanEmail = targetEmail.trim().toLowerCase();
       const cleanCode = code.trim();
 
-      // Client-side Supabase verifyOtp first (establishes active session in browser)
       const supabase = createClient();
       const { data, error } = await supabase.auth.verifyOtp({
         email: cleanEmail,
@@ -112,24 +137,17 @@ export function ForgotPasswordForm({ message }: { message?: string }) {
         return { success: true };
       }
 
-      // Fallback: server action
-      const serverResult = await verifyRecoveryOtp(cleanEmail, cleanCode);
-      if (serverResult.success) {
-        setStage("new_password");
-        return { success: true };
-      }
-
-      const rawMsg = (error?.message || serverResult.message || "").toLowerCase();
-      if (rawMsg.includes("expired") || error?.code === "otp_expired") {
+      if (error) {
+        const classified = classifyAuthError(error, cleanEmail);
         return {
           success: false,
-          message: "This recovery code has expired. Please request a new code.",
+          message: classified.message,
         };
       }
 
       return {
         success: false,
-        message: serverResult.message || error?.message || "Invalid recovery code. Please try again.",
+        message: "Recovery code verified, but no session could be established. Please try again.",
       };
     } catch (err: any) {
       return {
@@ -146,12 +164,32 @@ export function ForgotPasswordForm({ message }: { message?: string }) {
       const { error } = await supabase.auth.resetPasswordForEmail(cleanEmail);
 
       if (error) {
-        return await resendRecoveryOtp(cleanEmail);
+        const isRateLimit =
+          error.status === 429 ||
+          error.code === "over_email_send_rate_limit" ||
+          (error.message || "").toLowerCase().includes("rate") ||
+          (error.message || "").toLowerCase().includes("only request this after");
+
+        if (isRateLimit) {
+          const secs = extractRetryAfterSeconds(error) || 60;
+          return {
+            success: false,
+            retryAfterSeconds: secs,
+            message: `A recovery code was recently sent. Please wait ${secs} seconds before requesting another.`,
+          };
+        }
+
+        const classified = classifyAuthError(error, cleanEmail);
+        return {
+          success: false,
+          message: classified.message,
+        };
       }
 
       return {
         success: true,
-        message: `A fresh 6-digit recovery code has been sent to ${cleanEmail}.`,
+        retryAfterSeconds: 60,
+        message: `A fresh 6-digit recovery code has been requested for ${cleanEmail}. Check your inbox and spam/junk folder.`,
       };
     } catch (err: any) {
       return {
@@ -235,13 +273,20 @@ export function ForgotPasswordForm({ message }: { message?: string }) {
         title="Enter Reset Code"
         subtitle={
           <>
-            We sent a 6-digit recovery code to{" "}
-            <span className="font-bold text-slate-800 break-all">{targetEmail}</span>.
+            If an account exists for{" "}
+            <span className="font-bold text-slate-800 break-all">{targetEmail}</span>, a 6-digit
+            recovery code has been sent.
           </>
         }
+        helperHint="No email? Check Spam/Junk, confirm you used the right email, or sign in with Google if you registered via Google."
+        initialCooldown={otpCooldown}
+        initialInfoMessage={otpInfoMessage}
         onVerify={handleVerifyCode}
         onResend={handleResendCode}
-        onChangeEmail={() => setStage("enter_email")}
+        onChangeEmail={() => {
+          setStage("enter_email");
+          setOtpInfoMessage(null);
+        }}
       />
     );
   }

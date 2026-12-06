@@ -75,8 +75,8 @@ export default function CTA() {
                 <div className="text-[10px] text-white/40 uppercase tracking-widest font-bold">AI Support</div>
               </div>
               <div className="text-center">
-                <div className="text-3xl font-bold text-white mb-1">100+</div>
-                <div className="text-[10px] text-white/40 uppercase tracking-widest font-bold">Resume Templates</div>
+                <div className="text-3xl font-bold text-white mb-1">10</div>
+                <div className="text-[10px] text-white/40 uppercase tracking-widest font-bold">ATS-Verified Templates</div>
               </div>
             </div>
           </div>

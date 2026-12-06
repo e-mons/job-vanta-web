@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, Suspense } from "react";
+import { useEffect, useState, Suspense } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
-import { Loader2, Sparkles } from "lucide-react";
+import { Loader2 } from "lucide-react";
 import { useResumeStore } from "@/store/useResumeStore";
 
 function MatcherRedirect() {
@@ -10,9 +10,16 @@ function MatcherRedirect() {
   const router = useRouter();
   const jobId = searchParams.get("jobId");
   const { userResumes, fetchUserResumes } = useResumeStore();
+  const [hasLoaded, setHasLoaded] = useState(false);
 
   useEffect(() => {
-    fetchUserResumes();
+    let active = true;
+    fetchUserResumes().finally(() => {
+      if (active) setHasLoaded(true);
+    });
+    return () => {
+      active = false;
+    };
   }, [fetchUserResumes]);
 
   useEffect(() => {
@@ -20,14 +27,17 @@ function MatcherRedirect() {
       router.replace("/jobs");
       return;
     }
+    if (!hasLoaded) return;
 
     if (userResumes.length > 0) {
-      const targetResumeId = userResumes[0].id;
-      router.replace(`/builder/edit?id=${targetResumeId}&matchJobId=${jobId}`);
+      const primary = userResumes.find((r) => r.is_primary) || userResumes[0];
+      router.replace(
+        `/builder/edit?id=${primary.id}&matchJobId=${encodeURIComponent(jobId)}&tab=optimize`
+      );
     } else {
-      router.replace(`/builder?matchJobId=${jobId}`);
+      router.replace(`/builder?matchJobId=${encodeURIComponent(jobId)}`);
     }
-  }, [jobId, userResumes, router]);
+  }, [jobId, userResumes, hasLoaded, router]);
 
   return (
     <div className="min-h-screen bg-slate-50 flex items-center justify-center p-8">
@@ -36,9 +46,11 @@ function MatcherRedirect() {
           <Loader2 className="w-8 h-8 animate-spin" />
         </div>
         <div>
-          <h3 className="text-base font-black text-slate-900">Preparing Tailored Resume Studio...</h3>
+          <h3 className="text-base font-black text-slate-900">
+            Preparing Tailored Resume Studio...
+          </h3>
           <p className="text-xs text-slate-500 font-medium mt-1">
-            Loading your job requirements directly into the Live Resume Builder.
+            Loading your primary resume and job requirements into the ATS Optimizer.
           </p>
         </div>
       </div>
@@ -48,11 +60,13 @@ function MatcherRedirect() {
 
 export default function AIJobMatcherPage() {
   return (
-    <Suspense fallback={
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center">
-        <Loader2 className="w-8 h-8 animate-spin text-blue-600" />
-      </div>
-    }>
+    <Suspense
+      fallback={
+        <div className="min-h-screen bg-slate-50 flex items-center justify-center">
+          <Loader2 className="w-8 h-8 animate-spin text-blue-600" />
+        </div>
+      }
+    >
       <MatcherRedirect />
     </Suspense>
   );

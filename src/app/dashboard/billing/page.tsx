@@ -36,6 +36,7 @@ export default function BillingPage() {
     usage, 
     fetchSubscription, 
     fetchUsage, 
+    verifyAndSync,
     createCheckoutSession, 
     openCustomerPortal, 
     getPlanTier, 
@@ -46,6 +47,7 @@ export default function BillingPage() {
   const [isUpgradeModalOpen, setIsUpgradeModalOpen] = useState(false);
   const [upgradeTargetTier, setUpgradeTargetTier] = useState<'pro' | 'unlimited'>('pro');
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [isRestoring, setIsRestoring] = useState(false);
 
   useEffect(() => {
     fetchSubscription();
@@ -76,18 +78,55 @@ export default function BillingPage() {
     }
   };
 
+  const handleRestorePurchase = async () => {
+    setIsRestoring(true);
+    try {
+      const result = await verifyAndSync();
+      if (result === "synced" || result === "already_active") {
+        toast.success("Membership verified and synced!");
+      } else {
+        toast.info("No new paid Dodo Payments transaction was found for this email.");
+      }
+    } catch {
+      toast.error("Could not verify purchase status right now.");
+    } finally {
+      setIsRestoring(false);
+    }
+  };
+
+  const handleDirectCheckout = async (priceId: string) => {
+    try {
+      await createCheckoutSession(priceId, "/dashboard/billing");
+    } catch (err: any) {
+      toast.error(err?.message || "Could not start checkout. Please try again.");
+    }
+  };
+
   const currentTier = getPlanTier();
   const currentPlan = PLANS.find(p => p.id === currentTier) || PLANS[0];
+  const hasBillingProfile = Boolean(usage?.subscription?.dodoCustomerId) || currentTier !== 'free';
+
+  // Live quota defaults from system_quotas
+  const freeMaxResumes = usage?.quotas?.freeMaxResumes ?? 1;
+  const proMaxResumes = usage?.quotas?.proMaxResumes ?? 5;
+  const freeDailyApplies = usage?.quotas?.freeDailyApplies ?? 3;
+  const proDailyApplies = usage?.quotas?.proDailyApplies ?? 15;
+  const unlimitedDailyApplies = usage?.quotas?.unlimitedDailyApplies ?? 50;
 
   // Resume Limits
   const resumesCreated = usage?.usage?.resumesCreated ?? 0;
-  const resumesLimit = usage?.limits?.resumes ?? (currentTier === 'unlimited' ? 'unlimited' : currentTier === 'pro' ? 5 : 1);
+  const resumesLimit = usage?.limits?.resumes ?? (currentTier === 'unlimited' ? 'unlimited' : currentTier === 'pro' ? proMaxResumes : freeMaxResumes);
   const resumesRemaining = usage?.usage?.resumesRemaining ?? (typeof resumesLimit === 'number' ? Math.max(0, resumesLimit - resumesCreated) : 'unlimited');
 
-  // Daily AI Apply Limits (Free: 3 trial, Pro: 15/day, Accelerator: 50/day)
+  // AI Apply Limits (Starter: lifetime trial; Pro/Accelerator: daily UTC reset)
   const appliesUsed = usage?.usage?.aiAppliesUsedToday ?? 0;
-  const appliesLimit = usage?.limits?.dailyAIApplies ?? (currentTier === 'unlimited' ? 50 : currentTier === 'pro' ? 15 : 3);
+  const appliesLimit = usage?.limits?.dailyAIApplies ?? (currentTier === 'unlimited' ? unlimitedDailyApplies : currentTier === 'pro' ? proDailyApplies : freeDailyApplies);
   const appliesRemaining = usage?.usage?.aiAppliesRemainingToday ?? (typeof appliesLimit === 'number' ? Math.max(0, appliesLimit - appliesUsed) : 0);
+
+  // Interview Prep (Prepare Me) Limits
+  const qaUsed = usage?.usage?.freeInterviewSessionsUsed ?? 0;
+  const qaLimit = usage?.limits?.freeInterviewSessions ?? (currentTier === 'free' ? 1 : 'unlimited');
+  const qaRemaining = usage?.usage?.freeInterviewSessionsRemaining ?? (typeof qaLimit === 'number' ? Math.max(0, qaLimit - qaUsed) : 'unlimited');
 
   const isUnlimitedPlan = currentTier === 'unlimited';
 
@@ -116,15 +155,56 @@ export default function BillingPage() {
             </p>
           </div>
 
-          <button
-            onClick={handleRefresh}
-            disabled={isRefreshing}
-            className="self-start sm:self-auto flex items-center gap-2 px-5 py-2.5 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs sm:text-sm transition-all active:scale-95 disabled:opacity-50"
-          >
-            <RefreshCw className={`w-4 h-4 ${isRefreshing ? 'animate-spin' : ''}`} />
-            <span>Refresh Quotas</span>
-          </button>
+          <div className="flex items-center gap-2 self-start sm:self-auto">
+            <button
+              onClick={handleRestorePurchase}
+              disabled={isRestoring}
+              className="flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 font-bold text-xs sm:text-sm transition-all active:scale-95 disabled:opacity-50 cursor-pointer"
+            >
+              <CheckCircle2 className={`w-4 h-4 text-emerald-600 ${isRestoring ? 'animate-pulse' : ''}`} />
+              <span>{isRestoring ? 'Syncing...' : 'Sync Purchase'}</span>
+            </button>
+            <button
+              onClick={handleRefresh}
+              disabled={isRefreshing}
+              className="flex items-center gap-2 px-5 py-2.5 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs sm:text-sm transition-all active:scale-95 disabled:opacity-50 cursor-pointer"
+            >
+              <RefreshCw className={`w-4 h-4 ${isRefreshing ? 'animate-spin' : ''}`} />
+              <span>Refresh Quotas</span>
+            </button>
+          </div>
         </div>
+
+        {/* Recovery Banner for Past-Due / Canceled Accounts */}
+        {(status === 'past_due' || status === 'canceled') && (
+          <div className={`p-5 rounded-3xl border flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
+            status === 'past_due'
+              ? 'bg-rose-50 border-rose-200 text-rose-950'
+              : 'bg-amber-50 border-amber-200 text-amber-950'
+          }`}>
+            <div>
+              <p className="text-sm font-black">
+                {status === 'past_due'
+                  ? 'Payment Past Due — Action Required'
+                  : 'Subscription Canceled'}
+              </p>
+              <p className="text-xs font-semibold opacity-80 mt-0.5">
+                {status === 'past_due'
+                  ? 'Your latest renewal payment could not be processed. Update your payment method in the Customer Portal to restore Pro/Accelerator quotas.'
+                  : 'Your paid subscription is canceled and your account is currently on the Starter tier. Re-subscribe anytime below.'}
+              </p>
+            </div>
+            {hasBillingProfile && (
+              <button
+                onClick={handleOpenPortal}
+                disabled={isOpeningPortal}
+                className="px-5 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-black hover:bg-slate-800 transition-colors shrink-0 cursor-pointer disabled:opacity-50"
+              >
+                {isOpeningPortal ? 'Opening...' : 'Update Billing Details'}
+              </button>
+            )}
+          </div>
+        )}
 
         {/* ========================================================================= */}
         {/* SECTION 1: Active Plan Hero Banner */}
@@ -260,11 +340,15 @@ export default function BillingPage() {
 
             <div className="flex items-center gap-1.5 text-xs text-slate-500 font-bold bg-slate-50 px-3.5 py-2 rounded-xl border border-slate-200">
               <Clock className="w-3.5 h-3.5 text-blue-600" />
-              <span>Daily limits reset every night at 00:00 UTC</span>
+              <span>
+                {currentTier === 'free'
+                  ? `Starter ${freeDailyApplies}-apply trial is a one-time lifetime quota`
+                  : 'Daily AI Apply limits reset every night at 00:00 UTC'}
+              </span>
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
             {/* Resumes Meter */}
             <div className="p-8 rounded-[32px] bg-white border border-slate-200/80 shadow-xl shadow-slate-100/60 space-y-6">
               <div className="flex items-start justify-between">
@@ -393,7 +477,7 @@ export default function BillingPage() {
                 <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-bold flex items-center justify-between">
                   <span>
                     {currentTier === 'free' 
-                      ? "You've used your 3 free trial applications." 
+                      ? `You've used your ${freeDailyApplies} free trial applications.` 
                       : "Today's apply quota reached. Resets at midnight UTC."}
                   </span>
                   <button 
@@ -404,6 +488,77 @@ export default function BillingPage() {
                     className="underline text-amber-950 font-black hover:opacity-80 ml-2 shrink-0"
                   >
                     Upgrade now
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Interview Prep (Prepare Me) Meter */}
+            <div className="p-8 rounded-[32px] bg-white border border-slate-200/80 shadow-xl shadow-slate-100/60 space-y-6">
+              <div className="flex items-start justify-between">
+                <div className="flex items-center gap-3.5">
+                  <div className="w-12 h-12 rounded-2xl bg-emerald-50 border border-emerald-100 flex items-center justify-center text-emerald-600">
+                    <MessageSquareCheck className="w-6 h-6" />
+                  </div>
+                  <div>
+                    <h3 className="text-lg font-black text-slate-900">Prepare Me Q&amp;A</h3>
+                    <p className="text-xs font-medium text-slate-500">
+                      {currentTier === 'free'
+                        ? 'Starter trial interview workspace'
+                        : 'Unlimited role-specific interview workspaces'}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="text-right">
+                  <p className="text-2xl font-black text-slate-900">
+                    {qaUsed}
+                    <span className="text-sm text-slate-400 font-bold">
+                      {typeof qaLimit === 'number' ? ` / ${qaLimit}` : ' (Unlimited)'}
+                    </span>
+                  </p>
+                  <p className="text-[11px] font-black uppercase tracking-wider text-slate-400">
+                    {qaRemaining === 'unlimited' ? 'Full Access' : `${qaRemaining} trial left`}
+                  </p>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <div className="w-full h-3 bg-slate-100 rounded-full overflow-hidden">
+                  <motion.div
+                    initial={{ width: 0 }}
+                    animate={{
+                      width:
+                        qaLimit === 'unlimited'
+                          ? '100%'
+                          : `${Math.min(100, (qaUsed / (typeof qaLimit === 'number' ? qaLimit : 1)) * 100)}%`,
+                    }}
+                    className={`h-full rounded-full ${
+                      qaLimit === 'unlimited'
+                        ? 'bg-gradient-to-r from-emerald-500 to-teal-500'
+                        : qaRemaining === 0
+                        ? 'bg-amber-500'
+                        : 'bg-emerald-600'
+                    }`}
+                  />
+                </div>
+                <div className="flex justify-between text-xs font-semibold text-slate-500">
+                  <span>{qaUsed} workspace{qaUsed === 1 ? '' : 's'} created</span>
+                  <span>{qaLimit === 'unlimited' ? 'Unlocked' : `${qaRemaining} remaining`}</span>
+                </div>
+              </div>
+
+              {currentTier === 'free' && qaRemaining === 0 && (
+                <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-bold flex items-center justify-between">
+                  <span>Free interview prep trial used.</span>
+                  <button
+                    onClick={() => {
+                      setUpgradeTargetTier('pro');
+                      setIsUpgradeModalOpen(true);
+                    }}
+                    className="underline text-amber-950 font-black hover:opacity-80 ml-2 shrink-0"
+                  >
+                    Unlock Pro
                   </button>
                 </div>
               )}
@@ -424,7 +579,7 @@ export default function BillingPage() {
             </div>
 
             <div className="flex flex-wrap items-center gap-3">
-              {currentTier !== 'free' && (
+              {hasBillingProfile && (
                 <button
                   onClick={handleOpenPortal}
                   disabled={isOpeningPortal}
@@ -598,8 +753,8 @@ export default function BillingPage() {
                     ) : plan.priceId ? (
                       <button
                         disabled={isLoading}
-                        onClick={() => createCheckoutSession(plan.priceId!)}
-                        className={`w-full py-4 rounded-2xl font-black text-sm text-white shadow-xl transition-all active:scale-95 disabled:opacity-50 ${
+                        onClick={() => handleDirectCheckout(plan.priceId!)}
+                        className={`w-full py-4 rounded-2xl font-black text-sm text-white shadow-xl transition-all active:scale-95 cursor-pointer disabled:opacity-50 ${
                           isUnlimited
                             ? 'bg-gradient-to-r from-purple-600 to-pink-600 hover:from-purple-700 hover:to-pink-700 shadow-purple-600/20'
                             : 'bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 shadow-blue-600/20'

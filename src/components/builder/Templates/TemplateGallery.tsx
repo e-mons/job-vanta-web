@@ -2,15 +2,24 @@
 
 import React, { useState } from 'react';
 import { useResumeStore } from '@/store/useResumeStore';
+import { useSubscriptionStore } from '@/store/useSubscription';
 import { Check, Crown, Layout, Palette, Zap, X, Sparkles, ShieldCheck } from 'lucide-react';
 import { TEMPLATES, CATEGORIES } from '@/constants/templates';
 import Image from 'next/image';
 import { motion, AnimatePresence } from 'framer-motion';
 import { toast } from 'sonner';
 
-export default function TemplateGallery({ onClose }: { onClose?: () => void }) {
+export default function TemplateGallery({
+  onClose,
+  onUpgradeRequired,
+}: {
+  onClose?: () => void;
+  onUpgradeRequired?: (templateName: string) => void;
+}) {
   const { templateId, setTemplateId } = useResumeStore();
+  const { isPremium } = useSubscriptionStore();
   const [activeCategory, setActiveCategory] = useState<string>('All');
+  const hasPremium = isPremium();
 
   const filteredTemplates = activeCategory === 'All'
     ? TEMPLATES
@@ -93,6 +102,14 @@ export default function TemplateGallery({ onClose }: { onClose?: () => void }) {
                 >
                   <button
                     onClick={() => {
+                      if (t.premium && !hasPremium) {
+                        if (onUpgradeRequired) {
+                          onUpgradeRequired(t.name);
+                        } else {
+                          toast.info(`"${t.name}" is a Pro template. Upgrade to unlock all 10 templates.`);
+                        }
+                        return;
+                      }
                       setTemplateId(t.id);
                       toast.success(`Switched to ${t.name} template`, { duration: 1800, icon: '🎨' });
                       if (onClose) setTimeout(onClose, 250);

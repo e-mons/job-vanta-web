@@ -14,17 +14,32 @@ import {
   MessageSquare,
   ChevronDown,
   Sparkle,
-  SlidersHorizontal
+  SlidersHorizontal,
+  CheckCircle2,
+  Loader2,
 } from "lucide-react";
 import Link from "next/link";
 import { STAGE_DEFINITIONS } from "@/services/qa/qaStageMapper";
 import type { QAStageType, StageTransitionDiff } from "@shared/types/qa";
+
+const JOURNEY_STAGE_PILLS: Array<{ type: QAStageType; label: string }> = [
+  { type: "application", label: "Application" },
+  { type: "recruiter_screening", label: "Recruiter" },
+  { type: "phone_screen", label: "Phone Screen" },
+  { type: "technical_interview", label: "Technical" },
+  { type: "hiring_manager", label: "Hiring Mgr" },
+  { type: "final_interview", label: "Final Round" },
+  { type: "offer_discussion", label: "Offer" },
+];
 
 interface QAPreparationHeroProps {
   jobTitle: string;
   companyName: string;
   location?: string | null;
   activeStageType: QAStageType;
+  preparedStageTypes?: QAStageType[];
+  onSelectStage?: (stageType: QAStageType) => void;
+  isTransitioningStage?: boolean;
   onOpenWhatYouSent: () => void;
   onRefreshPreparation?: () => void;
   onOpenRefresh?: () => void;
@@ -40,6 +55,9 @@ export default function QAPreparationHero({
   companyName,
   location,
   activeStageType,
+  preparedStageTypes = [],
+  onSelectStage,
+  isTransitioningStage = false,
   onOpenWhatYouSent,
   onRefreshPreparation,
   onOpenRefresh,
@@ -73,7 +91,7 @@ export default function QAPreparationHero({
       {/* Top Bar: Breadcrumb + Clean Toolkit Dropdown */}
       <div className="flex items-center justify-between gap-4">
         <Link
-          href="/jobs/history"
+          href="/applications"
           className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-500 hover:text-blue-600 transition-colors group"
         >
           <ArrowLeft className="w-3.5 h-3.5 transition-transform group-hover:-translate-x-0.5" />
@@ -239,6 +257,49 @@ export default function QAPreparationHero({
           </p>
         </div>
       </div>
+
+      {/* Multi-Stage Interview Journey Switcher */}
+      {onSelectStage && (
+        <div className="pt-2 border-t border-slate-100 space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">
+              Interview Journey Stage
+            </span>
+            {isTransitioningStage && (
+              <span className="inline-flex items-center gap-1 text-[10px] font-bold text-blue-600">
+                <Loader2 className="w-3 h-3 animate-spin" />
+                Preparing stage...
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none">
+            {JOURNEY_STAGE_PILLS.map((pill) => {
+              const isActive = activeStageType === pill.type;
+              const isPrepared = preparedStageTypes.includes(pill.type);
+              return (
+                <button
+                  key={pill.type}
+                  type="button"
+                  disabled={isTransitioningStage || isRefreshing || isActive}
+                  onClick={() => onSelectStage(pill.type)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all border cursor-pointer disabled:cursor-default ${
+                    isActive
+                      ? "bg-blue-600 text-white border-blue-600 shadow-xs"
+                      : isPrepared
+                        ? "bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100"
+                        : "bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100"
+                  }`}
+                >
+                  {isPrepared && !isActive && (
+                    <CheckCircle2 className="w-3 h-3 text-emerald-600 shrink-0" />
+                  )}
+                  <span>{pill.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Stage Change Banner (Only if advanced recently) */}
       {recentDiff && (

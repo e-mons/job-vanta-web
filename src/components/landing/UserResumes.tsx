@@ -10,7 +10,7 @@ import UpgradeModal from '@/components/shared/UpgradeModal';
 
 export default function UserResumes() {
   const { userResumes, fetchUserResumes, isLoading: resumesLoading, deleteResume, duplicateResume } = useResumeStore();
-  const { isPremium, status, fetchSubscription, getPlanTier } = useSubscriptionStore();
+  const { isPremium, fetchSubscription, getPlanTier, usage } = useSubscriptionStore();
   const [isUpgradeModalOpen, setIsUpgradeModalOpen] = useState(false);
   const [upgradeReason, setUpgradeReason] = useState("");
   const [isDeleting, setIsDeleting] = useState<string | null>(null);
@@ -21,16 +21,23 @@ export default function UserResumes() {
     fetchSubscription();
   }, [fetchUserResumes, fetchSubscription]);
 
+  const maxResumes = (() => {
+    const tier = getPlanTier();
+    if (tier === 'unlimited') return Infinity;
+    const limit = usage?.limits?.resumes;
+    if (limit === 'unlimited') return Infinity;
+    if (typeof limit === 'number' && limit > 0) return limit;
+    return tier === 'pro' ? 5 : 1;
+  })();
+
   const handleCreateNew = (e: React.MouseEvent) => {
     const tier = getPlanTier();
-    const maxResumes = tier === 'unlimited' ? Infinity : (tier === 'pro' ? 5 : 1);
-    
     if (userResumes.length >= maxResumes) {
       e.preventDefault();
       setUpgradeReason(
         tier === 'free'
-          ? "The Free plan allows you to create only 1 Resume or CV. Upgrade to Pro Plan to create up to 5 resumes, unlock 25 daily AI applies, and prepare for interviews!"
-          : "You have reached your Pro plan limit of 5 Resumes/CVs. Upgrade to Unlimited Plan to create unlimited resumes!"
+          ? `The Starter plan includes ${maxResumes} resume. Upgrade to Job Hunter Pro to create up to 5 resumes, unlock 15 daily AI applies, and prepare for interviews.`
+          : `You have reached your Pro plan limit of ${maxResumes} resumes. Upgrade to Career Accelerator for unlimited resumes and 50 daily AI applies.`
       );
       setIsUpgradeModalOpen(true);
     }
@@ -39,13 +46,12 @@ export default function UserResumes() {
   const handleDuplicate = async (e: React.MouseEvent, id: string, title: string) => {
     e.preventDefault();
     const tier = getPlanTier();
-    const maxResumes = tier === 'unlimited' ? Infinity : (tier === 'pro' ? 5 : 1);
 
     if (userResumes.length >= maxResumes) {
       setUpgradeReason(
         tier === 'free'
-          ? "The Free plan allows you to create only 1 Resume or CV. Upgrade to Pro Plan to create up to 5 resumes, unlock 25 daily AI applies, and prepare for interviews!"
-          : "You have reached your Pro plan limit of 5 Resumes/CVs. Upgrade to Unlimited Plan to create unlimited resumes!"
+          ? `The Starter plan includes ${maxResumes} resume. Upgrade to Job Hunter Pro to create up to 5 resumes, unlock 15 daily AI applies, and prepare for interviews.`
+          : `You have reached your Pro plan limit of ${maxResumes} resumes. Upgrade to Career Accelerator for unlimited resumes and 50 daily AI applies.`
       );
       setIsUpgradeModalOpen(true);
       return;
@@ -95,7 +101,7 @@ export default function UserResumes() {
             <h2 className="text-2xl font-bold tracking-tight text-slate-900">Your Resumes</h2>
             {!premium && (
               <span className="px-2.5 py-1 rounded-lg bg-slate-100 border border-slate-200 text-[10px] font-bold text-slate-500 uppercase tracking-wider">
-                Free: {userResumes.length}/2
+                Starter: {userResumes.length}/{maxResumes === Infinity ? '∞' : maxResumes}
               </span>
             )}
             {premium && (
@@ -115,7 +121,7 @@ export default function UserResumes() {
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-8">
         {/* Create New Card */}
         <Link 
-          href="/builder" 
+          href="/builder/options" 
           onClick={handleCreateNew}
           className="group relative p-8 rounded-[40px] border-2 border-dashed border-slate-200 bg-white hover:border-blue-600/40 hover:bg-blue-50/20 transition-all flex flex-col items-center justify-center min-h-[300px] gap-6 overflow-hidden"
         >
@@ -130,7 +136,7 @@ export default function UserResumes() {
             <span className="text-slate-500 text-sm font-medium">Start fresh or import with AI</span>
           </div>
           
-          {!premium && userResumes.length >= 2 && (
+          {!premium && userResumes.length >= maxResumes && (
             <div className="absolute top-8 right-8">
               <div className="relative">
                 <div className="absolute -inset-2 bg-amber-400/20 rounded-full blur-md animate-pulse" />
@@ -213,12 +219,6 @@ export default function UserResumes() {
            <div key={i} className="p-6 rounded-[32px] bg-white border border-slate-100 animate-pulse min-h-[280px]" />
         ))}
       </div>
-
-      <UpgradeModal 
-        isOpen={isUpgradeModalOpen} 
-        onClose={() => setIsUpgradeModalOpen(false)} 
-        reason={upgradeReason}
-      />
 
       {/* Inline Delete Confirmation Modal */}
       <AnimatePresence>

@@ -8,7 +8,7 @@ const BADGES = [
   {
     icon: <CreditCard className="w-6 h-6 text-blue-600" />,
     title: "Secure Payments",
-    desc: "100% encrypted checkout billing powered by Stripe. We never store your card information."
+    desc: "100% encrypted checkout billing powered by Dodo Payments. We never store your card information."
   },
   {
     icon: <Lock className="w-6 h-6 text-blue-600" />,

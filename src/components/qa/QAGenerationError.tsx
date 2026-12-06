@@ -38,11 +38,11 @@ export default function QAGenerationError({
         </button>
 
         <Link
-          href="/jobs/history"
+          href="/applications"
           className="w-full inline-flex items-center justify-center gap-2 px-6 py-3.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-2xl font-bold transition-all text-sm"
         >
           <ArrowLeft className="w-4 h-4" />
-          Back to History
+          Back to Applications
         </Link>
       </div>
     </div>

@@ -13,7 +13,8 @@ import {
   getQASettings, 
   updateQASettings, 
   getPublicQASettings,
-  DEFAULT_QA_SETTINGS 
+  DEFAULT_QA_SETTINGS,
+  APPROVED_GEMINI_MODELS
 } from "../qaSettingsService";
 import { 
   recordAdminAuditLog, 
@@ -28,6 +29,7 @@ import {
   updateQAIncident, 
   getQAIncidents 
 } from "../qaIncidentService";
+import { describe, it } from "vitest";
 import type { 
   AdminUser, 
   QAGenerationLog, 
@@ -70,10 +72,10 @@ async function runAdminOperationsTests() {
   // 2. Approved Model Allowlist Enforcement
   console.log("\n--- 2. Model Allowlist Enforcement ---");
   
-  // Approved models
-  const approvedModels = ["gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash", "gemini-2.0-flash", "gemini-1.5-flash", "gemini-1.5-pro"];
-  for (const model of approvedModels) {
-    assert(approvedModels.includes(model), `Model '${model}' is on approved allowlist`);
+  // Approved live models
+  const approvedModels = [...APPROVED_GEMINI_MODELS];
+  for (const model of ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.5-pro", "gemini-2.0-flash"]) {
+    assert(approvedModels.includes(model as any), `Model '${model}' is on approved allowlist`);
   }
 
   // Unapproved model rejection test
@@ -245,7 +247,8 @@ async function runAdminOperationsTests() {
   console.log("=========================================\n");
 }
 
-runAdminOperationsTests().catch((err) => {
-  console.error("Test Suite Failed:", err);
-  process.exit(1);
+describe("Phase 9: QA Admin & Governance Operations", () => {
+  it("passes all admin and governance assertions", async () => {
+    await runAdminOperationsTests();
+  });
 });

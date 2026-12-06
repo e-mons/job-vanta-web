@@ -505,11 +505,13 @@ async function runStageAndRadarTests() {
   console.log("=========================================");
 
   if (failed > 0) {
-    process.exit(1);
+    throw new Error(`Stage Journey & Radar suite failed with ${failed} failing assertion(s)`);
   }
 }
 
-runStageAndRadarTests().catch((err) => {
-  console.error("Unhandled test runner exception:", err);
-  process.exit(1);
+import { describe, it } from "vitest";
+describe("Phase 4: Stage Journey & Risk Radar", () => {
+  it("passes all stage journey and radar assertions", async () => {
+    await runStageAndRadarTests();
+  });
 });

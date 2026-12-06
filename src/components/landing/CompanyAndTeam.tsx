@@ -2,7 +2,7 @@
 
 import React from 'react';
 import { motion } from 'framer-motion';
-import { Users, ArrowUpRight } from 'lucide-react';
+import { Users } from 'lucide-react';
 
 const TEAM = [
   {
@@ -79,8 +79,8 @@ export default function CompanyAndTeam() {
                 <p className="text-xs font-bold text-slate-400 uppercase tracking-wider">AI Support & Coaching</p>
               </div>
               <div className="space-y-1">
-                <p className="text-4xl font-black text-blue-400">4+</p>
-                <p className="text-xs font-bold text-slate-400 uppercase tracking-wider">Pro Resume Styles</p>
+                <p className="text-4xl font-black text-blue-400">10</p>
+                <p className="text-xs font-bold text-slate-400 uppercase tracking-wider">ATS-Verified Styles</p>
               </div>
               <div className="space-y-1">
                 <p className="text-4xl font-black text-blue-400">Instant</p>
@@ -120,18 +120,10 @@ export default function CompanyAndTeam() {
                       <p className="text-xs font-bold text-blue-600 uppercase tracking-wider mt-1">{member.role}</p>
                     </div>
                   </div>
-                  <p className="text-slate-500 text-sm font-semibold leading-relaxed mb-6">
+                  <p className="text-slate-500 text-sm font-semibold leading-relaxed">
                     {member.bio}
                   </p>
                 </div>
-                
-                <a
-                  href={member.linkedin}
-                  className="inline-flex items-center gap-1.5 text-xs font-black text-slate-400 hover:text-blue-600 transition-colors group mt-2"
-                >
-                  View LinkedIn Profile
-                  <ArrowUpRight className="w-3.5 h-3.5 opacity-60 group-hover:opacity-100 transition-all group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
-                </a>
               </motion.div>
             ))}
           </div>

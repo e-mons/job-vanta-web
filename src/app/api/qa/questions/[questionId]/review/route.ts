@@ -1,7 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
 import { createClient } from "@/utils/supabase/server";
+import { createUserRateLimiter } from "@/utils/resumeEditorAi";
 import { toggleQuestionReview } from "@/services/qa/qaJourneyService";
 import { QAAuthorizationError, QANotFoundError } from "@/services/qa/qaContextBuilder";
+
+const reviewRateLimiter = createUserRateLimiter(60, 60_000);
+const ReviewPayloadSchema = z.object({
+  isReviewed: z.boolean().default(true),
+});
 
 export async function POST(
   req: NextRequest,
@@ -16,16 +23,30 @@ export async function POST(
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
+    const rateCheck = reviewRateLimiter.check(user.id);
+    if (!rateCheck.allowed) {
+      return NextResponse.json(
+        { error: "Too many review updates. Please wait a moment." },
+        { status: 429, headers: { "Retry-After": String(rateCheck.retryAfterSec) } }
+      );
+    }
+
     if (!questionId) {
       return NextResponse.json({ error: "Missing questionId" }, { status: 400 });
     }
 
-    const body = await req.json().catch(() => ({}));
-    const isReviewed = body.isReviewed !== undefined ? Boolean(body.isReviewed) : true;
+    const rawBody = await req.json().catch(() => ({}));
+    const parsed = ReviewPayloadSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: "Invalid review payload" },
+        { status: 400 }
+      );
+    }
 
     const updatedQuestion = await toggleQuestionReview(
       questionId,
-      isReviewed,
+      parsed.data.isReviewed,
       user.id,
       supabase
     );
@@ -45,7 +66,7 @@ export async function POST(
     }
 
     return NextResponse.json(
-      { error: err.message || "Failed to update question review state" },
+      { error: "Failed to update question review state" },
       { status: 500 }
     );
   }

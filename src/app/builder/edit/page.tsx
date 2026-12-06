@@ -4,12 +4,24 @@ import { useEffect, useState, Suspense } from 'react';
 import { useResumeStore, OnboardingStatus } from '@/store/useResumeStore';
 import { useSubscriptionStore } from '@/store/useSubscription';
 import dynamic from 'next/dynamic';
-import { Plus, Trash2, Wand2, GripVertical, ChevronLeft, ChevronRight, ChevronDown, Save, Sparkles, ShieldCheck, Crown, FileText, Download, ZoomIn, ZoomOut, CheckCircle2, AlertTriangle, X, ArrowRight, ArrowLeft, Loader2, Mail, Target, Layout, Palette, Eye, Award, Zap } from 'lucide-react';
+import { Plus, Trash2, Wand2, ChevronLeft, ChevronRight, ChevronDown, ChevronUp, Save, Sparkles, ShieldCheck, Crown, FileText, Download, ZoomIn, ZoomOut, CheckCircle2, AlertTriangle, X, ArrowRight, ArrowLeft, ArrowUp, ArrowDown, Loader2, Mail, Target, Layout, Palette, Eye, Award, Zap, Undo2, Redo2, Pencil, Check } from 'lucide-react';
 import Link from 'next/link';
 import { v4 as uuidv4 } from 'uuid';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { useJobStore } from '@/store/useJobStore';
 import UpgradeModal from '@/components/shared/UpgradeModal';
+import { DEFAULT_SYSTEM_QUOTAS } from '@/config/planCatalog';
+import { deduplicateStrings } from '@/utils/resumeHelpers';
+import { sanitizeExportFilename } from '@/utils/exportHelpers';
+import { computeAtsBreakdown, type AtsScoreBreakdown } from '@/utils/atsEngine';
+import {
+  COVER_LETTER_TONES,
+  type CoverLetterMode,
+  type CoverLetterTone,
+  computeCoverLetterStats,
+  normalizeCoverLetterTone,
+} from '@/utils/coverLetterHelpers';
+import type { ImproveMode } from '@/utils/resumeEditorAi';
 import { z } from 'zod';
 import { createClient } from '@/utils/supabase/client';
 import { toast } from 'sonner';
@@ -139,8 +151,36 @@ function BuilderEditContent() {
   const searchParams = useSearchParams();
   const router = useRouter();
   const resumeId = searchParams.get('id');
-  const { data, updatePersonalInfo, updateExperience, updateEducation, updateSkills, updateProjects, updateCertifications, updateLanguages, updateInterests, updateReferences, lastSaved, setCurrentResumeId, fetchUserResumes, userResumes, setResumeData, templateId, setTemplateId, updateOnboardingStatus } = useResumeStore();
-  const { isPremium, fetchSubscription } = useSubscriptionStore();
+  const {
+    data,
+    updatePersonalInfo,
+    updateExperience,
+    updateEducation,
+    updateSkills,
+    updateProjects,
+    updateCertifications,
+    updateLanguages,
+    updateInterests,
+    updateReferences,
+    lastSaved,
+    saveStatus,
+    saveError,
+    historyPast,
+    historyFuture,
+    undo,
+    redo,
+    flushSave,
+    hydrateResume,
+    renameResume,
+    setCurrentResumeId,
+    fetchUserResumes,
+    userResumes,
+    setResumeData,
+    templateId,
+    setTemplateId,
+    updateOnboardingStatus,
+  } = useResumeStore();
+  const { isPremium, fetchSubscription, getPlanTier, usage } = useSubscriptionStore();
   const [isUpgradeModalOpen, setIsUpgradeModalOpen] = useState(false);
   const [upgradeReason, setUpgradeReason] = useState("");
   const [validationErrors, setValidationErrors] = useState<string[]>([]);
@@ -150,7 +190,16 @@ function BuilderEditContent() {
   const [isATSModalOpen, setIsATSModalOpen] = useState(false);
   const [atsTargetJob, setAtsTargetJob] = useState("");
   const [atsJobDescription, setAtsJobDescription] = useState("");
-  const [atsResult, setAtsResult] = useState<{ score: number, feedback: string, keywordsMissing: string[], improvements: string[] } | null>(null);
+  const [atsResult, setAtsResult] = useState<{
+    score: number;
+    feedback: string;
+    keywordsMatched?: string[];
+    keywordsMissing: string[];
+    improvements: string[];
+    breakdown?: AtsScoreBreakdown;
+    targetJobTitle?: string;
+    scannedAt?: string;
+  } | null>(null);
   const baselineScore = calculateResumeHealthScore(data);
   const displayScore = atsResult?.score ?? baselineScore;
   const [isAnalyzing, setIsAnalyzing] = useState(false);
@@ -165,15 +214,33 @@ function BuilderEditContent() {
   const isOnboarding = onboardingStatus !== 'completed';
 
   // Cover Letter state (Step 3)
+  const [clId, setClId] = useState<string | null>(null);
   const [clJobTitle, setClJobTitle] = useState('');
   const [clCompany, setClCompany] = useState('');
+  const [clRecipient, setClRecipient] = useState('');
+  const [clJobDescription, setClJobDescription] = useState('');
+  const [clTone, setClTone] = useState<CoverLetterTone>('Professional & Confident');
+  const [isClJdOpen, setIsClJdOpen] = useState(false);
   const [clContent, setClContent] = useState('');
+  const [clPrevContent, setClPrevContent] = useState<string | null>(null);
   const [isGeneratingCL, setIsGeneratingCL] = useState(false);
+  const [rewritingCLMode, setRewritingCLMode] = useState<CoverLetterMode | null>(null);
   const [isSavingCL, setIsSavingCL] = useState(false);
+  const [exportingCLFormat, setExportingCLFormat] = useState<'pdf' | 'docx' | null>(null);
 
-  // AI Resume Generator State
-  const [aiPrompt, setAiPrompt] = useState("I am a marketing manager with 6 years of experience. I previously worked at Tech Innovators and Global Solutions. I am skilled in SEO, content strategy, and team leadership. Generate a professional resume for me.");
+  // AI Resume Generator State (clean empty default — never pre-fills fake persona)
+  const [aiPrompt, setAiPrompt] = useState("");
   const [isGeneratingResume, setIsGeneratingResume] = useState(false);
+  const [isAiGeneratorOpen, setIsAiGeneratorOpen] = useState(searchParams.get('source') === 'scratch');
+  const [confirmOverwriteOpen, setConfirmOverwriteOpen] = useState(false);
+
+  // Inline Title Rename State
+  const [isEditingTitle, setIsEditingTitle] = useState(false);
+  const [titleDraft, setTitleDraft] = useState("");
+
+  // Quick-add Skills & Comma-safe Project Tech buffers
+  const [newSkillInput, setNewSkillInput] = useState("");
+  const [techDrafts, setTechDrafts] = useState<Record<string, string>>({});
 
   // Active Tab for completed mode
   const initialTab = searchParams.get('tab') as 'edit' | 'optimize' | 'cover_letter';
@@ -185,14 +252,18 @@ function BuilderEditContent() {
   const [isTemplateModalOpen, setIsTemplateModalOpen] = useState(false);
   const [showMobilePreview, setShowMobilePreview] = useState(false);
   const [isCelebrationModalOpen, setIsCelebrationModalOpen] = useState(false);
+  const [exportingFormat, setExportingFormat] = useState<'pdf' | 'docx' | null>(null);
+  const [isExportMenuOpen, setIsExportMenuOpen] = useState(false);
 
   const fetchCoverLetter = async (rId: string) => {
     try {
       const supabase = createClient();
-      const { data, error } = await supabase
+      const { data: clRow, error } = await supabase
         .from('cover_letters')
         .select('*')
         .eq('resume_id', rId)
+        .order('updated_at', { ascending: false })
+        .limit(1)
         .maybeSingle();
 
       if (error) {
@@ -200,11 +271,15 @@ function BuilderEditContent() {
         return;
       }
 
-      if (data) {
-        setClJobTitle(data.target_job_title || '');
-        setClCompany(data.company_name || '');
-        if (data.content && typeof data.content === 'object') {
-          setClContent((data.content as any).text || '');
+      if (clRow) {
+        setClId(clRow.id);
+        setClJobTitle(clRow.target_job_title || '');
+        setClCompany(clRow.company_name || '');
+        setClRecipient(clRow.recipient_name || (clRow.content as any)?.recipientName || '');
+        setClJobDescription(clRow.job_description || (clRow.content as any)?.jobDescription || '');
+        setClTone(normalizeCoverLetterTone(clRow.tone || (clRow.content as any)?.tone));
+        if (clRow.content && typeof clRow.content === 'object') {
+          setClContent((clRow.content as any).text || '');
         }
       }
     } catch (err) {
@@ -212,10 +287,10 @@ function BuilderEditContent() {
     }
   };
 
-  const handleSaveCoverLetter = async (customContent?: string) => {
-    if (!resumeId) return;
+  const handleSaveCoverLetter = async (customContent?: string, silent = false): Promise<string | null> => {
+    if (!resumeId) return null;
     const contentToSave = customContent !== undefined ? customContent : clContent;
-    if (!contentToSave) return;
+    if (!contentToSave.trim()) return null;
 
     setIsSavingCL(true);
     try {
@@ -223,25 +298,52 @@ function BuilderEditContent() {
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) throw new Error("Not authenticated");
 
-      const clData = {
+      const effectiveJd = (clJobDescription || atsJobDescription || '').trim();
+      const clPayload = {
         resume_id: resumeId,
         user_id: user.id,
-        title: `Cover Letter - ${clJobTitle || 'Untitled'}`,
-        target_job_title: clJobTitle,
-        company_name: clCompany,
-        content: { text: contentToSave },
+        title: `Cover Letter - ${clJobTitle.trim() || 'Untitled'}${clCompany.trim() ? ` (${clCompany.trim()})` : ''}`,
+        target_job_title: clJobTitle.trim(),
+        company_name: clCompany.trim(),
+        tone: clTone,
+        job_description: effectiveJd || null,
+        recipient_name: clRecipient.trim() || null,
+        content: {
+          text: contentToSave,
+          tone: clTone,
+          jobDescription: effectiveJd,
+          recipientName: clRecipient.trim(),
+        },
         updated_at: new Date().toISOString()
       };
 
-      const { error } = await supabase
+      if (clId) {
+        const { error } = await supabase
+          .from('cover_letters')
+          .update(clPayload)
+          .eq('id', clId);
+        if (error) throw error;
+        if (!silent) toast.success("Cover letter saved!");
+        return clId;
+      }
+
+      const { data: inserted, error } = await supabase
         .from('cover_letters')
-        .upsert(clData, { onConflict: 'resume_id' });
+        .insert([clPayload])
+        .select('id')
+        .single();
 
       if (error) throw error;
-      toast.success("Cover letter saved successfully!");
+      if (inserted?.id) {
+        setClId(inserted.id);
+        if (!silent) toast.success("Cover letter saved!");
+        return inserted.id;
+      }
+      return null;
     } catch (err: any) {
       console.error("Failed to save cover letter:", err);
-      toast.error("Failed to save cover letter.");
+      toast.error(err.message || "Failed to save cover letter.");
+      return null;
     } finally {
       setIsSavingCL(false);
     }
@@ -251,16 +353,31 @@ function BuilderEditContent() {
     if (!clJobTitle.trim()) return;
     setIsGeneratingCL(true);
     try {
+      const effectiveJd = (clJobDescription || atsJobDescription || '').trim();
       const res = await fetch('/api/cover-letter/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ resumeData: data, jobTitle: clJobTitle, company: clCompany }),
+        body: JSON.stringify({
+          mode: 'generate',
+          resumeData: data,
+          jobTitle: clJobTitle.trim(),
+          company: clCompany.trim(),
+          recipientName: clRecipient.trim(),
+          jobDescription: effectiveJd,
+          tone: clTone,
+        }),
       });
       const result = await res.json();
+      if (res.status === 503 || result?.code === 'AI_TEMPORARILY_PAUSED') {
+        toast.error(result?.error || 'AI writing is temporarily paused. Please try again shortly.');
+        return;
+      }
+      if (!res.ok) throw new Error(result.error || 'Generation failed');
       if (result.content) {
+        if (clContent.trim()) setClPrevContent(clContent);
         setClContent(result.content);
-        // Automatically save the newly generated cover letter to the database
-        await handleSaveCoverLetter(result.content);
+        await handleSaveCoverLetter(result.content, true);
+        toast.success('Tailored cover letter generated & saved!');
       } else {
         throw new Error(result.error || 'Generation failed');
       }
@@ -272,35 +389,138 @@ function BuilderEditContent() {
     }
   };
 
-  const handleGenerateResume = async () => {
-    if (!aiPrompt.trim()) {
-      toast.error("Please explain the resume you want to build.");
+  const handleRewriteCoverLetter = async (mode: Exclude<CoverLetterMode, 'generate'>) => {
+    if (!clContent.trim()) return;
+    setRewritingCLMode(mode);
+    try {
+      const effectiveJd = (clJobDescription || atsJobDescription || '').trim();
+      const res = await fetch('/api/cover-letter/generate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode,
+          resumeData: data,
+          jobTitle: clJobTitle.trim(),
+          company: clCompany.trim(),
+          recipientName: clRecipient.trim(),
+          jobDescription: effectiveJd,
+          tone: clTone,
+          existingContent: clContent,
+        }),
+      });
+      const result = await res.json();
+      if (res.status === 503 || result?.code === 'AI_TEMPORARILY_PAUSED') {
+        toast.error(result?.error || 'AI writing is temporarily paused. Please try again shortly.');
+        return;
+      }
+      if (!res.ok) throw new Error(result.error || 'Rewrite failed');
+      if (result.content) {
+        setClPrevContent(clContent);
+        setClContent(result.content);
+        toast.success('Cover letter refined! Click Undo anytime to revert.');
+      }
+    } catch (err: any) {
+      toast.error(err.message || 'Failed to rewrite cover letter');
+    } finally {
+      setRewritingCLMode(null);
+    }
+  };
+
+  const handleExportCoverLetter = async (format: 'pdf' | 'docx') => {
+    if (!clContent.trim()) return;
+    setExportingCLFormat(format);
+    try {
+      const savedId = await handleSaveCoverLetter(clContent, true);
+      if (!savedId) return;
+      const res = await fetch(`/api/cover-letter/export?id=${encodeURIComponent(savedId)}&format=${format}`);
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.error || `Export ${format.toUpperCase()} failed`);
+      }
+      const blob = await res.blob();
+      const url = window.URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = sanitizeExportFilename(`Cover_Letter_${clJobTitle || 'Application'}`, format);
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(url);
+      toast.success(`Downloaded ${format.toUpperCase()} cover letter!`);
+    } catch (err: any) {
+      toast.error(err.message || 'Export failed');
+    } finally {
+      setExportingCLFormat(null);
+    }
+  };
+
+  const hasExistingResumeContent =
+    (data.experience?.length || 0) > 0 ||
+    (data.personalInfo?.summary?.trim().length || 0) > 20 ||
+    (data.skills?.length || 0) > 2;
+
+  const executeGenerateResume = async () => {
+    if (!aiPrompt.trim() || aiPrompt.trim().length < 10) {
+      toast.error("Please describe your background or target role (at least 10 characters).");
       return;
     }
+    setConfirmOverwriteOpen(false);
     setIsGeneratingResume(true);
     try {
       const res = await fetch("/api/resume/generate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt: aiPrompt }),
+        body: JSON.stringify({
+          prompt: aiPrompt.trim(),
+          existingPersonalInfo: data.personalInfo,
+        }),
       });
       const result = await res.json();
-      if (!res.ok) throw new Error(result.error || "Generation failed");
-      
-      setResumeData(result.data);
-      if (resumeId && result.data?.personalInfo?.fullName) {
-        const supabase = createClient();
-        const newTitle = `${result.data.personalInfo.fullName}'s Resume`;
-        supabase.from('resumes').update({ title: newTitle }).eq('id', resumeId).then(() => {
-          fetchUserResumes();
-        });
+      if (res.status === 503 && result?.code === "AI_TEMPORARILY_PAUSED") {
+        toast.error(result.error || "AI resume generation is temporarily paused for maintenance.");
+        return;
       }
-      toast.success("Resume generated successfully!");
+      if (!res.ok) throw new Error(result.error || "Generation failed");
+
+      setResumeData(result.data);
+      setIsAiGeneratorOpen(false);
+      toast.success("Resume draft generated! Your contact info was preserved.", {
+        description: "Review bracketed placeholders like [Add Company] or [X%] before exporting.",
+        action: {
+          label: "Undo",
+          onClick: () => useResumeStore.getState().undo(),
+        },
+        duration: 7000,
+      });
     } catch (err: any) {
       console.error(err);
       toast.error(err.message || "Failed to generate resume");
     } finally {
       setIsGeneratingResume(false);
+    }
+  };
+
+  const handleGenerateResume = () => {
+    if (!aiPrompt.trim() || aiPrompt.trim().length < 10) {
+      toast.error("Please describe your background or target role (at least 10 characters).");
+      return;
+    }
+    if (hasExistingResumeContent) {
+      setConfirmOverwriteOpen(true);
+      return;
+    }
+    executeGenerateResume();
+  };
+
+  const handleCommitTitle = async () => {
+    setIsEditingTitle(false);
+    const trimmed = titleDraft.trim();
+    if (!resumeId || !trimmed || trimmed === currentResume?.title) return;
+    const ok = await renameResume(resumeId, trimmed);
+    if (ok) {
+      toast.success("Resume title updated");
+    } else {
+      toast.error("Failed to rename resume");
     }
   };
 
@@ -340,16 +560,12 @@ function BuilderEditContent() {
     if (activeTab === 'edit' && targetTab !== 'edit') {
       const result = resumeSchema.safeParse(data);
       if (!result.success) {
-        const errors = result.error.issues.map(e => e.message);
-        setValidationErrors(errors);
-        setShowValidationToast(true);
-        setTimeout(() => setShowValidationToast(false), 6000);
-        toast.error("Please fill in all required fields before navigating.");
-        window.scrollTo({ top: 0, behavior: 'smooth' });
-        return;
+        setValidationErrors(result.error.issues.map((e) => e.message));
+        toast.info("Tip: Some core resume fields are still incomplete — you can finish them anytime in Edit.");
+      } else {
+        setValidationErrors([]);
+        setShowValidationToast(false);
       }
-      setValidationErrors([]);
-      setShowValidationToast(false);
     }
     setActiveTab(targetTab);
   };
@@ -358,23 +574,96 @@ function BuilderEditContent() {
     setIsCelebrationModalOpen(true);
   };
 
-  const handleExportPDF = () => {
-    const result = resumeSchema.safeParse(data);
-    if (!result.success) {
-      const errors = result.error.issues.map(e => e.message);
-      setValidationErrors(errors);
-      setShowValidationToast(true);
-      // Auto-dismiss after 6 seconds
-      setTimeout(() => setShowValidationToast(false), 6000);
+  const handleTemplateUpgradeRequired = (templateName: string) => {
+    setIsTemplateModalOpen(false);
+    setUpgradeReason(
+      `The "${templateName}" design is a Pro template. Upgrade to Job Hunter Pro or Career Accelerator to unlock all 10 executive templates.`
+    );
+    setIsUpgradeModalOpen(true);
+  };
+
+  const handleExportResume = async (format: 'pdf' | 'docx') => {
+    setIsExportMenuOpen(false);
+    if (!resumeId) {
+      toast.error('Please save your resume first.');
       return;
     }
+
+    const result = resumeSchema.safeParse(data);
+    if (!result.success) {
+      const errors = result.error.issues.map((e) => e.message);
+      setValidationErrors(errors);
+      setShowValidationToast(true);
+      setTimeout(() => setShowValidationToast(false), 6000);
+      toast.error('Please fill in required contact info, summary, and at least 3 skills before exporting.');
+      return;
+    }
+
     setValidationErrors([]);
     setShowValidationToast(false);
-    // Trigger the actual PDF download via the PDFPreview component
-    window.print();
-    setTimeout(() => {
-      setIsCelebrationModalOpen(true);
-    }, 1200);
+    setExportingFormat(format);
+    const toastId = toast.loading(
+      format === 'pdf' ? 'Generating ATS-ready PDF...' : 'Generating Word (.docx) document...'
+    );
+
+    try {
+      // Always flush pending edits so the exported file reflects the latest changes
+      await flushSave();
+
+      const exportUrl = `/api/resume/export?id=${encodeURIComponent(
+        resumeId
+      )}&templateId=${encodeURIComponent(templateId || 'modern')}&format=${format}`;
+      const res = await fetch(exportUrl);
+
+      if (res.status === 403) {
+        let body: any = null;
+        try {
+          body = await res.json();
+        } catch {}
+        if (body?.code === 'PREMIUM_TEMPLATE_REQUIRED') {
+          toast.dismiss(toastId);
+          setUpgradeReason(
+            body.error || 'This template requires Job Hunter Pro or Career Accelerator.'
+          );
+          setIsUpgradeModalOpen(true);
+          return;
+        }
+      }
+
+      if (!res.ok) {
+        let msg = `Failed to export ${format.toUpperCase()}`;
+        try {
+          const body = await res.json();
+          if (body?.error) msg = body.error;
+        } catch {}
+        throw new Error(msg);
+      }
+
+      const blob = await res.blob();
+      const dlUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = dlUrl;
+      a.download = sanitizeExportFilename(
+        currentResume?.title || data.personalInfo.fullName || 'Resume',
+        format
+      );
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(dlUrl);
+
+      toast.success(
+        format === 'pdf' ? 'PDF downloaded successfully!' : 'Word (.docx) downloaded successfully!',
+        { id: toastId }
+      );
+      setTimeout(() => {
+        setIsCelebrationModalOpen(true);
+      }, 600);
+    } catch (err: any) {
+      toast.error(err?.message || `Failed to export ${format.toUpperCase()}`, { id: toastId });
+    } finally {
+      setExportingFormat(null);
+    }
   };
 
   const handleATSAnalysis = async () => {
@@ -390,24 +679,30 @@ function BuilderEditContent() {
       const res = await fetch("/api/resume/analyze", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ 
-          resumeData: data, 
+        body: JSON.stringify({
+          resumeData: data,
           targetJobTitle: atsTargetJob,
-          jobDescription: atsJobDescription
+          jobDescription: atsJobDescription,
+          resumeId: resumeId || undefined,
         }),
       });
 
       const responseText = await res.text();
-      let responseData;
+      let responseData: any;
       try {
         responseData = JSON.parse(responseText);
-      } catch (e) {
+      } catch {
         console.error("Server returned non-JSON response:", responseText);
-        throw new Error("The server encountered an error and returned an invalid response. Please check the server logs.");
+        throw new Error("The server encountered an error and returned an invalid response.");
+      }
+
+      if (res.status === 503 && responseData?.code === "AI_TEMPORARILY_PAUSED") {
+        toast.error(responseData.error || "ATS scanning is temporarily paused for maintenance.");
+        return;
       }
 
       if (!res.ok) throw new Error(responseData.error || "Failed to analyze");
-      
+
       setAtsResult(responseData.data);
     } catch (err: any) {
       console.error(err);
@@ -423,27 +718,65 @@ function BuilderEditContent() {
       const response = await fetch('/api/resume/optimize', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ resumeData: data, jobTitle: atsTargetJob, jobDescription: atsJobDescription }),
+        body: JSON.stringify({
+          resumeData: data,
+          jobTitle: atsTargetJob,
+          jobDescription: atsJobDescription,
+          resumeId: resumeId || undefined,
+          currentKeywordsMatched: atsResult?.keywordsMatched || [],
+          currentKeywordsMissing: atsResult?.keywordsMissing || [],
+        }),
       });
 
       const result = await response.json();
+      if (response.status === 503 && result?.code === 'AI_TEMPORARILY_PAUSED') {
+        toast.error(result.error || 'AI optimization is temporarily paused for maintenance.');
+        return false;
+      }
       if (!response.ok) throw new Error(result.error || 'Optimization failed');
+
       setResumeData(result.optimizedData);
       setIsATSModalOpen(false);
       setIsOptimizedForJob(true);
-      if (atsResult) {
-        setAtsResult({
-          ...atsResult,
-          score: Math.max(95, atsResult.score),
-          improvements: ["All bullet points polished with strong action verbs and metrics."],
-        });
-      }
-      
+
+      const honestScore =
+        typeof result.updatedScore === 'number'
+          ? result.updatedScore
+          : atsResult?.score ?? baselineScore;
+
+      setAtsResult((prev) => ({
+        score: honestScore,
+        feedback:
+          prev?.feedback ||
+          'Your summary and experience bullets were strengthened using truthful, role-aligned language.',
+        keywordsMatched: Array.isArray(result.keywordsMatched)
+          ? result.keywordsMatched
+          : prev?.keywordsMatched || [],
+        keywordsMissing: Array.isArray(result.keywordsMissing)
+          ? result.keywordsMissing
+          : prev?.keywordsMissing || [],
+        improvements:
+          result.changeSummary?.summaryLines?.length > 0
+            ? result.changeSummary.summaryLines
+            : prev?.improvements || [],
+        breakdown: result.updatedBreakdown || prev?.breakdown,
+      }));
+
+      const diffNote = result.changeSummary?.summaryLines?.[0] || 'Resume wording strengthened.';
+      toast.success(`Optimized! Honest ATS score: ${honestScore}/100`, {
+        description: diffNote,
+        action: {
+          label: 'Undo',
+          onClick: () => useResumeStore.getState().undo(),
+        },
+        duration: 6000,
+      });
+
       const matchJobId = searchParams.get('matchJobId');
       if (matchJobId) {
         sessionStorage.setItem(`optimized_${matchJobId}`, 'true');
       }
-      
+
       return true;
     } catch (err: any) {
       console.error('Optimization Error:', err);
@@ -461,7 +794,7 @@ function BuilderEditContent() {
     }
     const currentSkills = new Set((data.skills || []).map(s => s.toLowerCase().trim()));
     const newSkillsToAdd: string[] = [];
-    
+
     for (const kw of atsResult.keywordsMissing) {
       if (!currentSkills.has(kw.toLowerCase().trim())) {
         newSkillsToAdd.push(kw);
@@ -473,15 +806,25 @@ function BuilderEditContent() {
       return;
     }
 
-    updateSkills([...(data.skills || []), ...newSkillsToAdd]);
-    
+    const updatedSkills = [...(data.skills || []), ...newSkillsToAdd];
+    const nextResume = { ...data, skills: updatedSkills };
+    updateSkills(updatedSkills);
+
+    const nextMatched = deduplicateStrings([...(atsResult.keywordsMatched || []), ...newSkillsToAdd]);
+    const recalc = computeAtsBreakdown(nextResume, nextMatched.length, 0);
+
     setAtsResult({
       ...atsResult,
-      score: Math.min(98, atsResult.score + Math.min(15, newSkillsToAdd.length * 3)),
+      score: recalc.score,
+      breakdown: recalc.breakdown,
+      keywordsMatched: nextMatched,
       keywordsMissing: [],
     });
-    
-    toast.success(`✨ Added ${newSkillsToAdd.length} missing skills to your resume! Score boosted!`);
+
+    toast.success(`Added ${newSkillsToAdd.length} skills! Honest score: ${recalc.score}/100`, {
+      description: 'Remove any skill you do not genuinely have before applying.',
+      action: { label: 'Undo', onClick: () => useResumeStore.getState().undo() },
+    });
   };
 
   const handleAddSingleKeyword = (kw: string) => {
@@ -490,15 +833,27 @@ function BuilderEditContent() {
       toast.info(`"${kw}" is already in your skills!`);
       return;
     }
-    updateSkills([...(data.skills || []), kw]);
+    const updatedSkills = [...(data.skills || []), kw];
+    const nextResume = { ...data, skills: updatedSkills };
+    updateSkills(updatedSkills);
+
     if (atsResult) {
+      const nextMatched = deduplicateStrings([...(atsResult.keywordsMatched || []), kw]);
+      const nextMissing = atsResult.keywordsMissing.filter(
+        (k) => k.toLowerCase() !== kw.toLowerCase()
+      );
+      const recalc = computeAtsBreakdown(nextResume, nextMatched.length, nextMissing.length);
       setAtsResult({
         ...atsResult,
-        score: Math.min(99, atsResult.score + 3),
-        keywordsMissing: atsResult.keywordsMissing.filter(k => k.toLowerCase() !== kw.toLowerCase())
+        score: recalc.score,
+        breakdown: recalc.breakdown,
+        keywordsMatched: nextMatched,
+        keywordsMissing: nextMissing,
       });
     }
-    toast.success(`✨ Added "${kw}" to your skills!`);
+    toast.success(`Added "${kw}" to your skills`, {
+      action: { label: 'Undo', onClick: () => useResumeStore.getState().undo() },
+    });
   };
 
   // Track whether we've already loaded the resume data for this session
@@ -556,8 +911,17 @@ function BuilderEditContent() {
         const resume = userResumes.find(r => r.id === resumeId);
         if (resume) {
           fillMissingPersonalInfo(resume.content).then(content => {
-            setResumeData(content);
-            if (resume.template_id) useResumeStore.getState().setTemplateId(resume.template_id);
+            hydrateResume(resume.id, content, resume.template_id);
+            if (resume.ats_report && typeof resume.ats_report.score === 'number') {
+              setAtsResult(resume.ats_report);
+            }
+            if (resume.ats_target_job && !searchParams.get('matchJobId')) {
+              setAtsTargetJob(resume.ats_target_job);
+            }
+            const hasContent = (content?.experience?.length || 0) > 0 || (content?.personalInfo?.summary?.trim().length || 0) > 20;
+            if (hasContent && searchParams.get('source') !== 'scratch') {
+              setIsAiGeneratorOpen(false);
+            }
             hasLoadedData[1](true);
           });
         } else {
@@ -565,8 +929,17 @@ function BuilderEditContent() {
             const r = useResumeStore.getState().userResumes.find(res => res.id === resumeId);
             if (r) {
               const content = await fillMissingPersonalInfo(r.content);
-              setResumeData(content);
-              if (r.template_id) useResumeStore.getState().setTemplateId(r.template_id);
+              hydrateResume(r.id, content, r.template_id);
+              if (r.ats_report && typeof r.ats_report.score === 'number') {
+                setAtsResult(r.ats_report);
+              }
+              if (r.ats_target_job && !searchParams.get('matchJobId')) {
+                setAtsTargetJob(r.ats_target_job);
+              }
+              const hasContent = (content?.experience?.length || 0) > 0 || (content?.personalInfo?.summary?.trim().length || 0) > 20;
+              if (hasContent && searchParams.get('source') !== 'scratch') {
+                setIsAiGeneratorOpen(false);
+              }
             }
             hasLoadedData[1](true);
           });
@@ -681,6 +1054,103 @@ function BuilderEditContent() {
   }, [data, atsTargetJob, clJobTitle, searchParams]);
 
   const premium = isPremium();
+  const planTier = getPlanTier();
+  const liveMaxResumes = (() => {
+    if (planTier === 'unlimited') return Infinity;
+    const limitFromUsage = usage?.limits?.resumes;
+    if (limitFromUsage === 'unlimited') return Infinity;
+    if (typeof limitFromUsage === 'number' && limitFromUsage > 0) return limitFromUsage;
+    return planTier === 'pro'
+      ? DEFAULT_SYSTEM_QUOTAS.pro_max_resumes
+      : DEFAULT_SYSTEM_QUOTAS.free_max_resumes;
+  })();
+
+  // Warn before closing tab with unsaved changes & flush pending save on unmount
+  useEffect(() => {
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      const status = useResumeStore.getState().saveStatus;
+      if (status === 'dirty' || status === 'saving') {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => {
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+      useResumeStore.getState().flushSave();
+    };
+  }, []);
+
+  // Keyboard shortcuts: Cmd/Ctrl+S (save), Cmd/Ctrl+Z (undo), Cmd/Ctrl+Shift+Z (redo)
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey)) return;
+      const key = e.key.toLowerCase();
+      if (key === 's') {
+        e.preventDefault();
+        flushSave().then((ok) => {
+          if (ok) toast.success('Saved to cloud');
+        });
+        return;
+      }
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      const isEditable =
+        tag === 'INPUT' ||
+        tag === 'TEXTAREA' ||
+        (e.target as HTMLElement | null)?.isContentEditable;
+      if (isEditable) return;
+
+      if (key === 'z' && !e.shiftKey) {
+        e.preventDefault();
+        undo();
+      } else if ((key === 'z' && e.shiftKey) || key === 'y') {
+        e.preventDefault();
+        redo();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [flushSave, undo, redo]);
+
+  const addSkillsFromInput = (raw: string) => {
+    const parsed = raw
+      .split(/[,;\n]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (parsed.length === 0) return;
+    const merged = deduplicateStrings([...(data.skills || []), ...parsed]);
+    updateSkills(merged);
+    setNewSkillInput('');
+  };
+
+  const moveEducation = (index: number, direction: 'up' | 'down') => {
+    const arr = [...data.education];
+    const next = direction === 'up' ? index - 1 : index + 1;
+    if (next < 0 || next >= arr.length) return;
+    [arr[index], arr[next]] = [arr[next], arr[index]];
+    updateEducation(arr);
+  };
+
+  const moveProject = (index: number, direction: 'up' | 'down') => {
+    const arr = [...(data.projects || [])];
+    const next = direction === 'up' ? index - 1 : index + 1;
+    if (next < 0 || next >= arr.length) return;
+    [arr[index], arr[next]] = [arr[next], arr[index]];
+    updateProjects(arr);
+  };
+
+  const moveCertification = (index: number, direction: 'up' | 'down') => {
+    const arr = [...(data.certifications || [])];
+    const next = direction === 'up' ? index - 1 : index + 1;
+    if (next < 0 || next >= arr.length) return;
+    [arr[index], arr[next]] = [arr[next], arr[index]];
+    updateCertifications(arr);
+  };
+
+  const scrollToSection = (sectionId: string) => {
+    const el = document.getElementById(sectionId);
+    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
 
   const addExperience = () => {
     updateExperience([...data.experience, { id: uuidv4(), company: '', role: '', dates: '', bullets: [''] }]);
@@ -740,7 +1210,7 @@ function BuilderEditContent() {
 
   const handleFullAutoFix = async () => {
     setIsAutoFixing(true);
-    const toastId = toast.loading("✨ Polishing your entire resume with high-impact action verbs...");
+    const toastId = toast.loading("✨ Polishing your summary and experience bullets truthfully...");
     try {
       const targetJob = atsTargetJob || matchedJob?.title || deriveJobTitleFromResume(data) || "Professional";
       const targetDesc = atsJobDescription || "";
@@ -752,22 +1222,53 @@ function BuilderEditContent() {
           resumeData: data,
           jobTitle: targetJob,
           jobDescription: targetDesc,
+          resumeId: resumeId || undefined,
+          currentKeywordsMatched: atsResult?.keywordsMatched || [],
+          currentKeywordsMissing: atsResult?.keywordsMissing || [],
         }),
       });
 
       const result = await response.json();
+      if (response.status === 503 && result?.code === 'AI_TEMPORARILY_PAUSED') {
+        toast.error(result.error || 'AI optimization is temporarily paused for maintenance.', { id: toastId });
+        return;
+      }
       if (!response.ok) throw new Error(result.error || 'Optimization failed');
-      
+
       if (result.optimizedData) {
         setResumeData(result.optimizedData);
-        if (atsResult) {
-          setAtsResult({
-            ...atsResult,
-            score: Math.max(95, atsResult.score),
-            improvements: ["All bullet points polished with strong action verbs and metrics."],
-          });
-        }
-        toast.success("✨ Your entire resume has been polished to perfection!", { id: toastId });
+        const honestScore =
+          typeof result.updatedScore === 'number'
+            ? result.updatedScore
+            : atsResult?.score ?? baselineScore;
+
+        setAtsResult((prev) => ({
+          score: honestScore,
+          feedback:
+            prev?.feedback ||
+            'Summary and bullets were strengthened with stronger action verbs while keeping all factual history intact.',
+          keywordsMatched: Array.isArray(result.keywordsMatched)
+            ? result.keywordsMatched
+            : prev?.keywordsMatched || [],
+          keywordsMissing: Array.isArray(result.keywordsMissing)
+            ? result.keywordsMissing
+            : prev?.keywordsMissing || [],
+          improvements:
+            result.changeSummary?.summaryLines?.length > 0
+              ? result.changeSummary.summaryLines
+              : prev?.improvements || [],
+          breakdown: result.updatedBreakdown || prev?.breakdown,
+        }));
+
+        toast.success(`Polished! Honest ATS score: ${honestScore}/100`, {
+          id: toastId,
+          description: result.changeSummary?.summaryLines?.[0] || 'All companies, dates, and skills preserved.',
+          action: {
+            label: 'Undo',
+            onClick: () => useResumeStore.getState().undo(),
+          },
+          duration: 6000,
+        });
       }
     } catch (err: any) {
       console.error('Auto-Fix Error:', err);
@@ -777,23 +1278,54 @@ function BuilderEditContent() {
     }
   };
 
-  const handleAIImprove = async (text: string, section: string, callback: (improved: string) => void) => {
+  const handleAIImprove = async (
+    text: string,
+    section: string,
+    callback: (improved: string) => void,
+    options?: { mode?: ImproveMode; role?: string; company?: string }
+  ) => {
     if (!text || !text.trim()) {
       toast.info("Please enter a few words first so AI knows what to write about!");
       return;
     }
-    const toastId = toast.loading("✨ AI is polishing your text...");
+    const modeLabel =
+      options?.mode === 'quantify'
+        ? 'Adding impact metrics...'
+        : options?.mode === 'concise'
+        ? 'Tightening phrasing...'
+        : options?.mode === 'draft_summary'
+        ? 'Drafting executive summary...'
+        : 'AI is polishing your text...';
+    const toastId = toast.loading(`✨ ${modeLabel}`);
     try {
       const response = await fetch('/api/resume/improve', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text, section }),
+        body: JSON.stringify({
+          text,
+          section,
+          mode: options?.mode || 'polish',
+          role: options?.role,
+          company: options?.company,
+          skills: (data.skills || []).slice(0, 10),
+        }),
       });
 
       const result = await response.json();
+      if (response.status === 503 && result?.code === 'AI_TEMPORARILY_PAUSED') {
+        toast.error(result.error || 'AI writing tools are temporarily paused for maintenance.', { id: toastId });
+        return;
+      }
       if (!response.ok) throw new Error(result.error || 'AI improvement failed');
       callback(result.improvedText);
-      toast.success("✨ Polished to perfection!", { id: toastId });
+      toast.success('✨ Updated!', {
+        id: toastId,
+        action: {
+          label: 'Undo',
+          onClick: () => useResumeStore.getState().undo(),
+        },
+        duration: 5000,
+      });
     } catch (error: any) {
       console.error('AI Error:', error);
       toast.error(error.message || 'AI improvement failed. Please try again.', { id: toastId });
@@ -811,40 +1343,157 @@ function BuilderEditContent() {
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col font-sans">
       {/* Top Bar */}
-      <header className="h-16 border-b border-slate-200/60 bg-white/90 backdrop-blur-2xl flex items-center justify-between px-6 z-30 sticky top-0 shadow-sm shadow-slate-200/50">
-        <div className="flex items-center gap-4">
-          <Link href="/builder" className="group flex items-center gap-1.5 px-2 py-1.5 rounded-lg hover:bg-slate-50 transition-all">
+      <header className="h-16 border-b border-slate-200/60 bg-white/90 backdrop-blur-2xl flex items-center justify-between px-4 sm:px-6 z-30 sticky top-0 shadow-sm shadow-slate-200/50 gap-2">
+        <div className="flex items-center gap-3 min-w-0">
+          <button
+            type="button"
+            onClick={async () => {
+              await flushSave();
+              router.push('/builder');
+            }}
+            className="group flex items-center gap-1.5 px-2 py-1.5 rounded-lg hover:bg-slate-50 transition-all shrink-0"
+          >
             <ChevronLeft className="w-4 h-4 text-slate-400 group-hover:text-blue-600 group-hover:-translate-x-1 transition-all" />
             <span className="text-xs font-bold text-slate-500 group-hover:text-slate-900 transition-colors">Back</span>
-          </Link>
-          <div className="h-6 w-px bg-slate-200" />
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-blue-600 to-indigo-600 flex items-center justify-center shadow-lg shadow-blue-500/20">
+          </button>
+          <div className="h-6 w-px bg-slate-200 shrink-0" />
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-blue-600 to-indigo-600 flex items-center justify-center shadow-lg shadow-blue-500/20 shrink-0">
               <FileText className="w-4 h-4 text-white" />
             </div>
-            <div className="flex flex-col">
-              <span className="text-xs font-black tracking-tight flex items-center gap-1">
-                JobVanta <span className="text-slate-400 font-medium">|</span> <span className="text-slate-500 font-bold">Resume Editor</span>
-              </span>
+            <div className="flex flex-col min-w-0">
+              {isEditingTitle ? (
+                <div className="flex items-center gap-1">
+                  <input
+                    type="text"
+                    value={titleDraft}
+                    onChange={(e) => setTitleDraft(e.target.value)}
+                    onBlur={handleCommitTitle}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') handleCommitTitle();
+                      if (e.key === 'Escape') setIsEditingTitle(false);
+                    }}
+                    maxLength={100}
+                    autoFocus
+                    className="text-xs font-black text-slate-900 bg-slate-100 border border-blue-400 rounded-md px-2 py-0.5 outline-none w-44 sm:w-56"
+                  />
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={handleCommitTitle}
+                    className="p-1 rounded-md bg-blue-600 text-white"
+                    aria-label="Save title"
+                  >
+                    <Check className="w-3 h-3" />
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTitleDraft(currentResume?.title || 'My Professional Resume');
+                    setIsEditingTitle(true);
+                  }}
+                  className="group/title flex items-center gap-1.5 text-left min-w-0"
+                  title="Click to rename resume"
+                >
+                  <span className="text-xs font-black tracking-tight text-slate-900 truncate max-w-[140px] sm:max-w-[220px]">
+                    {currentResume?.title || 'Resume Editor'}
+                  </span>
+                  <Pencil className="w-3 h-3 text-slate-300 group-hover/title:text-blue-600 shrink-0 transition-colors" />
+                </button>
+              )}
+
               <div className="flex items-center gap-1.5">
-                <div className={`w-1 h-1 rounded-full ${lastSaved ? 'bg-emerald-500' : 'bg-orange-500 animate-pulse'}`} />
-                <span className="text-[9px] font-bold text-slate-400 uppercase tracking-widest">
-                  {lastSaved ? 'Saved to cloud' : 'Syncing changes...'}
-                </span>
+                {saveStatus === 'error' ? (
+                  <button
+                    type="button"
+                    onClick={() => flushSave()}
+                    className="flex items-center gap-1 text-[9px] font-black text-red-600 hover:underline uppercase tracking-wider"
+                    title={saveError || 'Click to retry saving'}
+                  >
+                    <span className="w-1.5 h-1.5 rounded-full bg-red-500" />
+                    Save failed — Retry
+                  </button>
+                ) : saveStatus === 'saving' ? (
+                  <>
+                    <Loader2 className="w-2.5 h-2.5 text-blue-600 animate-spin" />
+                    <span className="text-[9px] font-bold text-blue-600 uppercase tracking-widest">
+                      Saving...
+                    </span>
+                  </>
+                ) : saveStatus === 'dirty' ? (
+                  <>
+                    <div className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />
+                    <span className="text-[9px] font-bold text-amber-600 uppercase tracking-widest">
+                      Unsaved changes
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <div className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                    <span className="text-[9px] font-bold text-slate-400 uppercase tracking-widest">
+                      {lastSaved ? 'Saved to cloud' : 'Cloud ready'}
+                    </span>
+                  </>
+                )}
               </div>
             </div>
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          {/* Undo / Redo & Explicit Save */}
+          <div className="hidden sm:flex items-center bg-slate-100 rounded-lg p-0.5 border border-slate-200/70">
+            <button
+              type="button"
+              onClick={undo}
+              disabled={historyPast.length === 0}
+              className="p-1.5 rounded-md text-slate-600 hover:bg-white hover:text-slate-900 disabled:opacity-30 transition-all"
+              title="Undo (⌘Z)"
+              aria-label="Undo"
+            >
+              <Undo2 className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={redo}
+              disabled={historyFuture.length === 0}
+              className="p-1.5 rounded-md text-slate-600 hover:bg-white hover:text-slate-900 disabled:opacity-30 transition-all"
+              title="Redo (⌘⇧Z)"
+              aria-label="Redo"
+            >
+              <Redo2 className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={async () => {
+              const ok = await flushSave();
+              if (ok) toast.success('Resume saved to cloud');
+              else toast.error(useResumeStore.getState().saveError || 'Failed to save resume');
+            }}
+            disabled={saveStatus === 'saving'}
+            className="hidden md:flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-bold text-[11px] transition-all active:scale-95 disabled:opacity-50"
+            title="Save changes now (⌘S)"
+          >
+            <Save className="w-3.5 h-3.5 text-blue-600" />
+            Save
+          </button>
+
           {premium ? (
-            <div className="px-3 py-1.5 rounded-lg bg-blue-50 border border-blue-100 flex items-center gap-1.5">
+            <div className="hidden xl:flex px-3 py-1.5 rounded-lg bg-blue-50 border border-blue-100 items-center gap-1.5">
               <ShieldCheck className="w-3.5 h-3.5 text-blue-600" />
-              <span className="text-[10px] font-bold text-blue-700 uppercase tracking-wider">Premium</span>
+              <span className="text-[10px] font-bold text-blue-700 uppercase tracking-wider">
+                {planTier === 'unlimited' ? 'Accelerator' : 'Pro'}
+              </span>
             </div>
           ) : (
-            <div className="px-3 py-1.5 rounded-lg bg-slate-50 border border-slate-200 flex items-center gap-1.5">
-              <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">{userResumes.length}/2 Resumes</span>
+            <div className="hidden xl:flex px-3 py-1.5 rounded-lg bg-slate-50 border border-slate-200 items-center gap-1.5">
+              <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">
+                {userResumes.length}/{liveMaxResumes === Infinity ? '∞' : liveMaxResumes} Resume{liveMaxResumes === 1 ? '' : 's'}
+              </span>
             </div>
           )}
           
@@ -896,21 +1545,73 @@ function BuilderEditContent() {
           </button>
 
           {!isOnboarding && (
-            <>
-              <button 
-                onClick={handleGetMatchingJobs}
-                className="px-3.5 py-1.5 sm:py-2 rounded-lg bg-gradient-to-r from-emerald-500 to-teal-500 text-white font-black text-[11px] sm:text-xs hover:from-emerald-600 hover:to-teal-600 hover:shadow-md hover:shadow-emerald-500/20 transition-all duration-300 flex items-center gap-1.5 active:scale-95"
-              >
-                <Target className="w-3.5 h-3.5" /> Find Matching Jobs
-              </button>
-              <button 
-                onClick={handleExportPDF}
-                className="px-3.5 py-1.5 sm:py-2 rounded-lg bg-slate-900 text-white font-black text-[11px] sm:text-xs hover:bg-slate-800 hover:shadow-md transition-all duration-300 flex items-center gap-1.5 active:scale-95"
-              >
-                <Download className="w-3.5 h-3.5" /> Export PDF
-              </button>
-            </>
+            <button
+              onClick={handleGetMatchingJobs}
+              className="hidden sm:flex px-3.5 py-1.5 sm:py-2 rounded-lg bg-gradient-to-r from-emerald-500 to-teal-500 text-white font-black text-[11px] sm:text-xs hover:from-emerald-600 hover:to-teal-600 hover:shadow-md hover:shadow-emerald-500/20 transition-all duration-300 items-center gap-1.5 active:scale-95"
+            >
+              <Target className="w-3.5 h-3.5" /> Find Jobs
+            </button>
           )}
+
+          {/* Export Dropdown (PDF & DOCX) */}
+          <div className="relative">
+            <button
+              type="button"
+              disabled={exportingFormat !== null}
+              onClick={() => setIsExportMenuOpen((v) => !v)}
+              className="px-3.5 py-1.5 sm:py-2 rounded-lg bg-slate-900 text-white font-black text-[11px] sm:text-xs hover:bg-slate-800 hover:shadow-md transition-all duration-200 flex items-center gap-1.5 active:scale-95 disabled:opacity-60"
+            >
+              {exportingFormat ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  <span>Exporting {exportingFormat.toUpperCase()}...</span>
+                </>
+              ) : (
+                <>
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Export</span>
+                  <ChevronDown className="w-3 h-3 opacity-80" />
+                </>
+              )}
+            </button>
+
+            {isExportMenuOpen && (
+              <>
+                <div
+                  className="fixed inset-0 z-30"
+                  onClick={() => setIsExportMenuOpen(false)}
+                />
+                <div className="absolute right-0 mt-2 w-56 rounded-2xl bg-white border border-slate-200 shadow-2xl py-1.5 z-40">
+                  <button
+                    type="button"
+                    onClick={() => handleExportResume('pdf')}
+                    className="w-full px-4 py-2.5 text-left hover:bg-slate-50 flex items-center gap-3 transition-colors"
+                  >
+                    <div className="w-8 h-8 rounded-lg bg-red-50 text-red-600 flex items-center justify-center shrink-0">
+                      <Download className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <div className="text-xs font-black text-slate-900">Download PDF</div>
+                      <div className="text-[10px] font-medium text-slate-500">ATS-ready formatted layout</div>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleExportResume('docx')}
+                    className="w-full px-4 py-2.5 text-left hover:bg-slate-50 flex items-center gap-3 transition-colors"
+                  >
+                    <div className="w-8 h-8 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
+                      <FileText className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <div className="text-xs font-black text-slate-900">Download Word (.docx)</div>
+                      <div className="text-[10px] font-medium text-slate-500">Editable for recruiters &amp; portals</div>
+                    </div>
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
         </div>
       </header>
 
@@ -1156,43 +1857,142 @@ function BuilderEditContent() {
 
             {/* Step 1: Edit Resume / Completed: Full Editor */}
             {(onboardingStatus === 'step_1_edit' || (!isOnboarding && activeTab === 'edit')) && (<>
-              {/* AI Resume Generator (Always Available) */}
-                <div className="mb-12 p-8 rounded-[32px] bg-white border-2 border-indigo-100 shadow-xl relative overflow-hidden group">
-                  <div className="absolute top-0 right-0 w-64 h-64 bg-indigo-50/50 rounded-full -translate-y-1/2 translate-x-1/2 blur-3xl pointer-events-none" />
-                  <div className="relative z-10 space-y-6">
-                    <div className="flex items-center gap-4">
-                      <div className="w-12 h-12 rounded-2xl bg-indigo-100 flex items-center justify-center">
-                        <Sparkles className="w-6 h-6 text-indigo-600" />
-                      </div>
-                      <div>
-                        <h3 className="text-2xl font-black text-slate-900 tracking-tight">Generate with AI</h3>
-                        <p className="text-slate-500 font-medium">Explain your background and let AI build your complete resume instantly.</p>
-                      </div>
+              {/* Quick-Jump Section Bar */}
+              <div className="sticky top-0 z-20 -mx-2 px-2 py-2.5 bg-white/95 backdrop-blur-md border-b border-slate-100 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                {[
+                  { id: 'section-personal', label: 'Personal' },
+                  { id: 'section-experience', label: `Experience (${data.experience.length})` },
+                  { id: 'section-education', label: `Education (${data.education.length})` },
+                  { id: 'section-skills', label: `Skills (${data.skills.length})` },
+                  { id: 'section-projects', label: `Projects (${(data.projects || []).length})` },
+                  { id: 'section-certifications', label: `Certs (${(data.certifications || []).length})` },
+                  { id: 'section-languages', label: `Languages (${(data.languages || []).length})` },
+                  { id: 'section-interests', label: 'Interests' },
+                  { id: 'section-references', label: 'References' },
+                ].map((sec) => (
+                  <button
+                    key={sec.id}
+                    type="button"
+                    onClick={() => scrollToSection(sec.id)}
+                    className="px-3 py-1.5 rounded-full bg-slate-100 hover:bg-blue-50 text-slate-600 hover:text-blue-700 text-[11px] font-bold whitespace-nowrap transition-colors shrink-0"
+                  >
+                    {sec.label}
+                  </button>
+                ))}
+              </div>
+
+              {/* Collapsible, Truth-Preserving AI Resume Draft Generator */}
+              <div className="rounded-[28px] bg-white border-2 border-indigo-100 shadow-sm relative overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setIsAiGeneratorOpen((v) => !v)}
+                  className="w-full px-6 py-4 flex items-center justify-between gap-4 hover:bg-indigo-50/40 transition-colors text-left"
+                >
+                  <div className="flex items-center gap-3.5">
+                    <div className="w-10 h-10 rounded-xl bg-indigo-100 flex items-center justify-center shrink-0">
+                      <Sparkles className="w-5 h-5 text-indigo-600" />
                     </div>
-                    
+                    <div>
+                      <h3 className="text-base font-black text-slate-900 tracking-tight">
+                        Generate Draft with AI
+                      </h3>
+                      <p className="text-xs text-slate-500 font-medium">
+                        Describe your real background — preserves your contact info and never fabricates employers.
+                      </p>
+                    </div>
+                  </div>
+                  {isAiGeneratorOpen ? (
+                    <ChevronUp className="w-5 h-5 text-slate-400 shrink-0" />
+                  ) : (
+                    <ChevronDown className="w-5 h-5 text-slate-400 shrink-0" />
+                  )}
+                </button>
+
+                {isAiGeneratorOpen && (
+                  <div className="px-6 pb-6 pt-2 space-y-4 border-t border-indigo-50">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">
+                        Starter examples:
+                      </span>
+                      {[
+                        {
+                          label: 'Software Engineer',
+                          text: 'Full-stack software engineer with 4 years of experience in TypeScript, React, Node.js, and PostgreSQL. Previously worked at [Company Name] building web APIs and dashboards.',
+                        },
+                        {
+                          label: 'Product Manager',
+                          text: 'Product manager with 5 years leading B2B SaaS roadmaps, user research, A/B testing, and cross-functional engineering launches at [Company Name].',
+                        },
+                        {
+                          label: 'Marketing Lead',
+                          text: 'Growth and content marketing specialist skilled in SEO, lifecycle email, analytics, and paid acquisition with experience scaling organic traffic.',
+                        },
+                      ].map((starter) => (
+                        <button
+                          key={starter.label}
+                          type="button"
+                          onClick={() => setAiPrompt(starter.text)}
+                          className="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-[11px] font-bold transition-colors"
+                        >
+                          + {starter.label}
+                        </button>
+                      ))}
+                    </div>
+
                     <textarea
                       value={aiPrompt}
                       onChange={(e) => setAiPrompt(e.target.value)}
-                      placeholder="e.g. I am a marketing manager with 6 years of experience. I previously worked at Tech Innovators and Global Solutions. I am skilled in SEO, content strategy, and team leadership. Generate a professional resume for me."
+                      placeholder="Describe your real roles, companies, years of experience, key projects, education, and skills..."
                       rows={4}
-                      className="w-full p-4 border border-slate-200 rounded-2xl outline-none focus:border-indigo-500 focus:ring-4 focus:ring-indigo-500/10 transition-all font-medium text-slate-800 placeholder:text-slate-400 resize-y"
+                      maxLength={4000}
+                      className="w-full p-4 border border-slate-200 rounded-2xl outline-none focus:border-indigo-500 focus:ring-4 focus:ring-indigo-500/10 transition-all font-medium text-sm text-slate-800 placeholder:text-slate-400 resize-y"
                     />
-                    
-                    <div className="flex items-center gap-4">
-                      <button
-                        onClick={handleGenerateResume}
-                        disabled={isGeneratingResume}
-                        className="px-6 py-3 bg-indigo-600 text-white rounded-xl font-bold hover:bg-indigo-700 transition-colors shadow-md disabled:opacity-50 flex items-center gap-2"
-                      >
-                        {isGeneratingResume ? (
-                          <><div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" /> Generating...</>
-                        ) : (
-                          <><Sparkles className="w-4 h-4" /> Build Resume</>
-                        )}
-                      </button>
-                    </div>
+
+                    {confirmOverwriteOpen ? (
+                      <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div className="text-xs font-semibold text-amber-900">
+                          <strong>Replace current resume content?</strong> Your real contact details &amp; photo will be preserved, and you can press Undo anytime.
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => setConfirmOverwriteOpen(false)}
+                            className="px-3.5 py-2 rounded-xl bg-white border border-amber-200 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            onClick={executeGenerateResume}
+                            disabled={isGeneratingResume}
+                            className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-black"
+                          >
+                            Yes, Generate Draft
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="flex items-center justify-between gap-4">
+                        <button
+                          type="button"
+                          onClick={handleGenerateResume}
+                          disabled={isGeneratingResume || aiPrompt.trim().length < 10}
+                          className="px-6 py-3 bg-indigo-600 text-white rounded-xl text-sm font-bold hover:bg-indigo-700 transition-colors shadow-md disabled:opacity-50 flex items-center gap-2"
+                        >
+                          {isGeneratingResume ? (
+                            <><Loader2 className="w-4 h-4 animate-spin" /> Generating...</>
+                          ) : (
+                            <><Sparkles className="w-4 h-4" /> Build Resume Draft</>
+                          )}
+                        </button>
+                        <span className="text-[11px] font-semibold text-slate-400">
+                          {aiPrompt.length} / 4,000
+                        </span>
+                      </div>
+                    )}
                   </div>
-                </div>
+                )}
+              </div>
 
               {/* Template Selection CTA */}
               <div className="mb-12 p-8 rounded-[32px] bg-gradient-to-br from-blue-600 to-indigo-700 text-white shadow-2xl shadow-blue-500/20 relative overflow-hidden group">
@@ -1218,7 +2018,7 @@ function BuilderEditContent() {
                 </div>
               </div>
             {/* Personal Info */}
-            <section className="space-y-8">
+            <section id="section-personal" className="space-y-8 scroll-mt-20">
               <div className="flex items-center gap-4">
                 <div className="w-12 h-12 rounded-2xl bg-slate-50 border border-slate-100 flex items-center justify-center text-xl shadow-sm">👤</div>
                 <div>
@@ -1331,24 +2131,53 @@ function BuilderEditContent() {
                     onChange={(e) => updatePersonalInfo({ summary: e.target.value })}
                     placeholder="Describe your professional background and key achievements..."
                   />
-                  <button 
-                    type="button"
-                    onClick={() => {
-                      const textToImprove = data.personalInfo.summary?.trim() || 
-                        `Write an executive professional summary for a ${deriveJobTitleFromResume(data) || 'skilled professional'} with core strengths in ${(data.skills || []).slice(0, 5).join(', ') || 'modern industry standards'}.`;
-                      handleAIImprove(textToImprove, 'professional summary', (val) => updatePersonalInfo({ summary: val }));
-                    }}
-                    className="absolute bottom-4 right-4 px-4 py-2.5 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 rounded-xl text-white transition-all shadow-lg shadow-blue-500/20 flex items-center gap-2 text-[10px] font-bold uppercase tracking-wider hover:scale-105 active:scale-95"
-                    title="AI will craft or polish your professional summary with 1 click"
-                  >
-                    <Sparkles className="w-3.5 h-3.5 text-amber-300" /> {data.personalInfo.summary?.trim() ? '✨ AI Polish' : '✨ Write Summary'}
-                  </button>
+                  <div className="absolute bottom-4 right-4 flex items-center gap-2">
+                    {data.personalInfo.summary?.trim() && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleAIImprove(
+                            data.personalInfo.summary,
+                            'professional summary',
+                            (val) => updatePersonalInfo({ summary: val }),
+                            { mode: 'concise', role: deriveJobTitleFromResume(data) }
+                          )
+                        }
+                        className="px-3 py-2 bg-white hover:bg-slate-50 border border-slate-200 rounded-xl text-slate-700 transition-all shadow-sm text-[10px] font-bold uppercase tracking-wider"
+                        title="Trim summary into 2-3 punchy executive sentences"
+                      >
+                        Shorten
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const hasSummary = Boolean(data.personalInfo.summary?.trim());
+                        const textToImprove = hasSummary
+                          ? data.personalInfo.summary
+                          : `Draft a professional summary for a ${deriveJobTitleFromResume(data) || 'candidate'} skilled in ${(data.skills || []).slice(0, 6).join(', ') || 'their field'}.`;
+                        handleAIImprove(
+                          textToImprove,
+                          'professional summary',
+                          (val) => updatePersonalInfo({ summary: val }),
+                          {
+                            mode: hasSummary ? 'polish' : 'draft_summary',
+                            role: deriveJobTitleFromResume(data),
+                          }
+                        );
+                      }}
+                      className="px-4 py-2 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 rounded-xl text-white transition-all shadow-lg shadow-blue-500/20 flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider hover:scale-105 active:scale-95"
+                      title="AI will craft or polish your professional summary with 1 click"
+                    >
+                      <Sparkles className="w-3.5 h-3.5 text-amber-300" /> {data.personalInfo.summary?.trim() ? 'AI Polish' : 'Write Summary'}
+                    </button>
+                  </div>
                 </div>
               </div>
             </section>
 
             {/* Experience */}
-            <section className="space-y-8">
+            <section id="section-experience" className="space-y-8 scroll-mt-20">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-4">
                   <div className="w-12 h-12 rounded-2xl bg-slate-50 border border-slate-100 flex items-center justify-center text-xl shadow-sm">💼</div>
@@ -1368,9 +2197,36 @@ function BuilderEditContent() {
               <div className="space-y-8">
                 {data.experience.map((exp, index) => (
                   <div key={exp.id} className="p-8 rounded-[32px] bg-slate-50/50 border border-slate-200/60 space-y-6 relative group/card hover:bg-white hover:border-blue-200 hover:shadow-2xl hover:shadow-slate-200 transition-all duration-300">
-                    <div className="absolute top-6 right-6 flex items-center gap-2 opacity-0 group-hover/card:opacity-100 transition-all">
-                      <button onClick={() => moveExperience(index, 'up')} className="p-2 hover:bg-slate-100 rounded-xl text-slate-400 hover:text-blue-600 transition-colors"><GripVertical className="w-4 h-4" /></button>
-                      <button onClick={() => removeExperience(exp.id)} className="p-2 hover:bg-red-50 rounded-xl text-slate-400 hover:text-red-500 transition-colors"><Trash2 className="w-4 h-4" /></button>
+                    <div className="absolute top-6 right-6 flex items-center gap-1 opacity-70 sm:opacity-0 group-hover/card:opacity-100 transition-all">
+                      <button
+                        type="button"
+                        disabled={index === 0}
+                        onClick={() => moveExperience(index, 'up')}
+                        className="p-2 hover:bg-slate-100 rounded-xl text-slate-400 hover:text-blue-600 disabled:opacity-30 transition-colors"
+                        title="Move up"
+                        aria-label="Move experience up"
+                      >
+                        <ArrowUp className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={index === data.experience.length - 1}
+                        onClick={() => moveExperience(index, 'down')}
+                        className="p-2 hover:bg-slate-100 rounded-xl text-slate-400 hover:text-blue-600 disabled:opacity-30 transition-colors"
+                        title="Move down"
+                        aria-label="Move experience down"
+                      >
+                        <ArrowDown className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => removeExperience(exp.id)}
+                        className="p-2 hover:bg-red-50 rounded-xl text-slate-400 hover:text-red-500 transition-colors"
+                        title="Remove role"
+                        aria-label="Remove experience"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
                     </div>
                     
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
@@ -1418,20 +2274,30 @@ function BuilderEditContent() {
                                    method: 'POST',
                                    headers: { 'Content-Type': 'application/json' },
                                    body: JSON.stringify({
-                                     text: `Generate 3 strong, measurable achievements for a ${roleName} at ${exp.company || 'the company'}.`,
-                                     section: 'experience bullet points'
+                                     text: `Generate 3 achievement bullet points for a ${roleName}${exp.company ? ` at ${exp.company}` : ''}.`,
+                                     section: 'experience bullet points',
+                                     mode: 'generate_bullets',
+                                     role: exp.role || roleName,
+                                     company: exp.company || undefined,
+                                     skills: (data.skills || []).slice(0, 10),
                                    }),
                                  });
                                  const result = await res.json();
+                                 if (res.status === 503 && result?.code === 'AI_TEMPORARILY_PAUSED') {
+                                   toast.error(result.error || 'AI writing tools are temporarily paused.', { id: toastId });
+                                   return;
+                                 }
                                  if (!res.ok) throw new Error(result.error || 'Failed to generate');
-                                 const lines = (result.improvedText || '').split('\n').map((l: string) => l.replace(/^[-•*0-9.]+\s*/, '').trim()).filter((l: string) => l.length > 5);
+                                 const lines: string[] = Array.isArray(result.bullets) && result.bullets.length > 0
+                                   ? result.bullets
+                                   : (result.improvedText || '').split('\n').map((l: string) => l.replace(/^[-•*0-9.]+\s*/, '').trim()).filter((l: string) => l.length > 5);
                                  if (lines.length > 0) {
                                    const existing = exp.bullets.filter(b => b.trim().length > 0);
                                    updateExperienceItem(exp.id, 'bullets', [...existing, ...lines]);
-                                   toast.success("✨ Added 3 role achievements!", { id: toastId });
-                                 } else if (result.improvedText) {
-                                   updateExperienceItem(exp.id, 'bullets', [...exp.bullets.filter(b => b.trim().length > 0), result.improvedText]);
-                                   toast.success("✨ Added role achievement!", { id: toastId });
+                                   toast.success(`✨ Added ${lines.length} role achievements!`, {
+                                     id: toastId,
+                                     action: { label: 'Undo', onClick: () => useResumeStore.getState().undo() },
+                                   });
                                  }
                                } catch (err: any) {
                                  toast.error(err.message || 'Generation failed', { id: toastId });
@@ -1473,28 +2339,57 @@ function BuilderEditContent() {
                                }}
                              />
                              <div className="flex items-center gap-1 mt-1 shrink-0">
-                               <button 
+                               <button
                                  type="button"
                                  onClick={() => {
                                    const context = bullet.trim() || `Achievement for ${exp.role || 'this position'} at ${exp.company || 'the company'}`;
-                                   handleAIImprove(context, `bullet point for ${exp.role || 'role'}`, (improved) => {
-                                     const newBullets = [...exp.bullets];
-                                     newBullets[i] = improved;
-                                     updateExperienceItem(exp.id, 'bullets', newBullets);
-                                   });
+                                   handleAIImprove(
+                                     context,
+                                     `bullet point for ${exp.role || 'role'}`,
+                                     (improved) => {
+                                       const newBullets = [...exp.bullets];
+                                       newBullets[i] = improved;
+                                       updateExperienceItem(exp.id, 'bullets', newBullets);
+                                     },
+                                     { mode: 'polish', role: exp.role, company: exp.company }
+                                   );
                                  }}
-                                 className="p-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-600 transition-all flex items-center gap-1 text-[11px] font-bold shadow-sm"
-                                 title="✨ Polish this point with strong action verbs and metrics"
+                                 className="p-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-600 transition-all flex items-center gap-1 text-[11px] font-bold shadow-xs"
+                                 title="Polish with strong action verbs"
                                >
                                  <Sparkles className="w-3.5 h-3.5 text-indigo-500" />
                                  <span className="hidden sm:inline">Polish</span>
                                </button>
-                               <button 
+                               <button
+                                 type="button"
+                                 onClick={() => {
+                                   if (!bullet.trim()) {
+                                     toast.info('Write a short bullet first, then click Quantify.');
+                                     return;
+                                   }
+                                   handleAIImprove(
+                                     bullet,
+                                     `bullet point for ${exp.role || 'role'}`,
+                                     (improved) => {
+                                       const newBullets = [...exp.bullets];
+                                       newBullets[i] = improved;
+                                       updateExperienceItem(exp.id, 'bullets', newBullets);
+                                     },
+                                     { mode: 'quantify', role: exp.role, company: exp.company }
+                                   );
+                                 }}
+                                 className="px-2 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 transition-all text-[11px] font-bold"
+                                 title="Highlight measurable impact (adds [X%] prompts without inventing numbers)"
+                               >
+                                 #%
+                               </button>
+                               <button
+                                 type="button"
                                  onClick={() => {
                                    const newBullets = exp.bullets.filter((_, idx) => idx !== i);
                                    updateExperienceItem(exp.id, 'bullets', newBullets);
                                  }}
-                                 className="opacity-0 group-hover/bullet:opacity-100 p-2 hover:bg-red-50 text-slate-300 hover:text-red-500 rounded-xl transition-all"
+                                 className="opacity-60 sm:opacity-0 group-hover/bullet:opacity-100 p-2 hover:bg-red-50 text-slate-300 hover:text-red-500 rounded-xl transition-all"
                                  title="Delete point"
                                >
                                  <Trash2 className="w-3.5 h-3.5" />
@@ -1510,7 +2405,7 @@ function BuilderEditContent() {
             </section>
             
             {/* Education */}
-            <section className="space-y-8">
+            <section id="section-education" className="space-y-8 scroll-mt-20">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-4">
                   <div className="w-12 h-12 rounded-2xl bg-indigo-50 border border-indigo-100 flex items-center justify-center text-xl shadow-sm">🎓</div>
@@ -1530,12 +2425,34 @@ function BuilderEditContent() {
               <div className="space-y-6">
                 {data.education.map((edu, index) => (
                   <div key={edu.id} className="p-6 rounded-2xl bg-white border border-slate-200 shadow-sm relative group">
-                    <button 
-                      onClick={() => removeEducation(edu.id)}
-                      className="absolute top-4 right-4 p-2 rounded-lg bg-slate-50 text-slate-400 hover:text-red-500 hover:bg-red-50 transition-all opacity-0 group-hover:opacity-100"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
+                    <div className="absolute top-4 right-4 flex items-center gap-1 opacity-70 sm:opacity-0 group-hover:opacity-100 transition-all">
+                      <button
+                        type="button"
+                        disabled={index === 0}
+                        onClick={() => moveEducation(index, 'up')}
+                        className="p-1.5 rounded-lg bg-slate-50 text-slate-400 hover:text-blue-600 disabled:opacity-30"
+                        title="Move up"
+                      >
+                        <ArrowUp className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={index === data.education.length - 1}
+                        onClick={() => moveEducation(index, 'down')}
+                        className="p-1.5 rounded-lg bg-slate-50 text-slate-400 hover:text-blue-600 disabled:opacity-30"
+                        title="Move down"
+                      >
+                        <ArrowDown className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => removeEducation(edu.id)}
+                        className="p-1.5 rounded-lg bg-slate-50 text-slate-400 hover:text-red-500 hover:bg-red-50"
+                        title="Remove education"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                     
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                       <div className="space-y-2">
@@ -1573,35 +2490,55 @@ function BuilderEditContent() {
             </section>
 
             {/* Skills */}
-            <section className="space-y-8">
+            <section id="section-skills" className="space-y-6 scroll-mt-20">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-4">
                   <div className="w-12 h-12 rounded-2xl bg-teal-50 border border-teal-100 flex items-center justify-center text-xl shadow-sm">💡</div>
                   <div>
                     <h2 className="text-2xl font-black text-slate-900 tracking-tight">Skills</h2>
-                    <p className="text-slate-500 font-medium">Highlight your core competencies</p>
+                    <p className="text-slate-500 font-medium">Type a skill or paste a comma-separated list</p>
                   </div>
                 </div>
-                <button 
-                  onClick={addSkill}
-                  className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition-all flex items-center gap-2"
+              </div>
+
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={newSkillInput}
+                  onChange={(e) => setNewSkillInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      addSkillsFromInput(newSkillInput);
+                    }
+                  }}
+                  placeholder="e.g. React, TypeScript, PostgreSQL, Leadership (press Enter)"
+                  className="flex-1 bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 text-sm font-medium text-slate-800 outline-none focus:bg-white focus:border-teal-500 transition-all"
+                />
+                <button
+                  type="button"
+                  onClick={() => addSkillsFromInput(newSkillInput)}
+                  disabled={!newSkillInput.trim()}
+                  className="px-5 py-3 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-black transition-all disabled:opacity-40 flex items-center gap-1.5"
                 >
-                  <Plus className="w-4 h-4" /> Add Skill
+                  <Plus className="w-4 h-4" /> Add
                 </button>
               </div>
 
-              <div className="flex flex-wrap gap-3">
+              <div className="flex flex-wrap gap-2.5">
                 {data.skills.map((skill, index) => (
-                  <div key={index} className="flex items-center gap-1 bg-white border border-slate-200 rounded-full pl-4 pr-1 py-1 shadow-sm focus-within:border-teal-500 focus-within:ring-2 focus-within:ring-teal-500/20 transition-all">
-                    <input 
-                      placeholder="e.g. React"
-                      className="bg-transparent text-sm font-bold text-slate-700 outline-none w-24 focus:w-32 transition-all"
+                  <div key={`${skill}-${index}`} className="flex items-center gap-1 bg-white border border-slate-200 rounded-full pl-3.5 pr-1 py-1 shadow-xs focus-within:border-teal-500 focus-within:ring-2 focus-within:ring-teal-500/20 transition-all">
+                    <input
+                      placeholder="Skill"
+                      className="bg-transparent text-xs font-bold text-slate-700 outline-none w-24 focus:w-36 transition-all"
                       value={skill}
                       onChange={(e) => updateSkill(index, e.target.value)}
                     />
-                    <button 
+                    <button
+                      type="button"
                       onClick={() => removeSkill(index)}
-                      className="w-7 h-7 rounded-full flex items-center justify-center hover:bg-red-50 text-slate-300 hover:text-red-500 transition-colors"
+                      className="w-6 h-6 rounded-full flex items-center justify-center hover:bg-red-50 text-slate-300 hover:text-red-500 transition-colors"
+                      aria-label={`Remove ${skill}`}
                     >
                       <X className="w-3.5 h-3.5" />
                     </button>
@@ -1609,9 +2546,9 @@ function BuilderEditContent() {
                 ))}
               </div>
             </section>
-            
+
             {/* Projects */}
-            <section className="space-y-8">
+            <section id="section-projects" className="space-y-8 scroll-mt-20">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-4">
                   <div className="w-12 h-12 rounded-2xl bg-orange-50 border border-orange-100 flex items-center justify-center text-xl shadow-sm">🚀</div>
@@ -1629,14 +2566,36 @@ function BuilderEditContent() {
               </div>
 
               <div className="space-y-6">
-                {(data.projects || []).map((proj) => (
+                {(data.projects || []).map((proj, pIndex) => (
                   <div key={proj.id} className="p-6 rounded-2xl bg-white border border-slate-200 shadow-sm relative group">
-                    <button 
-                      onClick={() => removeProject(proj.id)}
-                      className="absolute top-4 right-4 p-2 rounded-lg bg-slate-50 text-slate-400 hover:text-red-500 hover:bg-red-50 transition-all opacity-0 group-hover:opacity-100"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
+                    <div className="absolute top-4 right-4 flex items-center gap-1 opacity-70 sm:opacity-0 group-hover:opacity-100 transition-all">
+                      <button
+                        type="button"
+                        disabled={pIndex === 0}
+                        onClick={() => moveProject(pIndex, 'up')}
+                        className="p-1.5 rounded-lg bg-slate-50 text-slate-400 hover:text-blue-600 disabled:opacity-30"
+                        title="Move up"
+                      >
+                        <ArrowUp className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={pIndex === (data.projects || []).length - 1}
+                        onClick={() => moveProject(pIndex, 'down')}
+                        className="p-1.5 rounded-lg bg-slate-50 text-slate-400 hover:text-blue-600 disabled:opacity-30"
+                        title="Move down"
+                      >
+                        <ArrowDown className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => removeProject(proj.id)}
+                        className="p-1.5 rounded-lg bg-slate-50 text-slate-400 hover:text-red-500 hover:bg-red-50"
+                        title="Remove project"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                     
                     <div className="space-y-2 mb-4">
                       <label className="text-[10px] font-black text-slate-300 uppercase tracking-[0.2em]">Project Name</label>
@@ -1684,14 +2643,33 @@ function BuilderEditContent() {
                       </div>
                       <div className="space-y-2">
                         <label className="text-[10px] font-black text-slate-300 uppercase tracking-[0.2em]">Technologies (comma-separated)</label>
-                        <input 
-                          placeholder="e.g. React, TypeScript, Next.js, Tailwind" 
+                        <input
+                          placeholder="e.g. React, TypeScript, Next.js, Tailwind"
                           className="bg-transparent text-sm font-bold text-slate-600 outline-none border-b-2 border-slate-200 focus:border-orange-500 w-full transition-all pb-2"
-                          value={Array.isArray(proj.technologies) ? proj.technologies.join(', ') : (proj.technologies || '')}
+                          value={
+                            techDrafts[proj.id] !== undefined
+                              ? techDrafts[proj.id]
+                              : Array.isArray(proj.technologies)
+                              ? proj.technologies.join(', ')
+                              : ''
+                          }
                           onChange={(e) => {
                             const val = e.target.value;
-                            const arr = val.split(',').map(s => s.trim());
-                            updateProjectItem(proj.id, 'technologies', arr);
+                            setTechDrafts((prev) => ({ ...prev, [proj.id]: val }));
+                          }}
+                          onBlur={() => {
+                            const raw = techDrafts[proj.id];
+                            if (raw !== undefined) {
+                              const arr = deduplicateStrings(
+                                raw.split(',').map((s) => s.trim()).filter(Boolean)
+                              );
+                              updateProjectItem(proj.id, 'technologies', arr);
+                              setTechDrafts((prev) => {
+                                const next = { ...prev };
+                                delete next[proj.id];
+                                return next;
+                              });
+                            }
                           }}
                         />
                       </div>
@@ -1702,7 +2680,7 @@ function BuilderEditContent() {
             </section>
             
             {/* Certifications */}
-            <section className="space-y-8">
+            <section id="section-certifications" className="space-y-8 scroll-mt-20">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-4">
                   <div className="w-12 h-12 rounded-2xl bg-emerald-50 border border-emerald-100 flex items-center justify-center text-xl shadow-sm">🏆</div>
@@ -1720,14 +2698,36 @@ function BuilderEditContent() {
               </div>
 
               <div className="space-y-6">
-                {(data.certifications || []).map((cert) => (
+                {(data.certifications || []).map((cert, cIndex) => (
                   <div key={cert.id} className="p-6 rounded-2xl bg-white border border-slate-200 shadow-sm relative group">
-                    <button 
-                      onClick={() => removeCertification(cert.id)}
-                      className="absolute top-4 right-4 p-2 rounded-lg bg-slate-50 text-slate-400 hover:text-red-500 hover:bg-red-50 transition-all opacity-0 group-hover:opacity-100"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
+                    <div className="absolute top-4 right-4 flex items-center gap-1 opacity-70 sm:opacity-0 group-hover:opacity-100 transition-all">
+                      <button
+                        type="button"
+                        disabled={cIndex === 0}
+                        onClick={() => moveCertification(cIndex, 'up')}
+                        className="p-1.5 rounded-lg bg-slate-50 text-slate-400 hover:text-blue-600 disabled:opacity-30"
+                        title="Move up"
+                      >
+                        <ArrowUp className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={cIndex === (data.certifications || []).length - 1}
+                        onClick={() => moveCertification(cIndex, 'down')}
+                        className="p-1.5 rounded-lg bg-slate-50 text-slate-400 hover:text-blue-600 disabled:opacity-30"
+                        title="Move down"
+                      >
+                        <ArrowDown className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => removeCertification(cert.id)}
+                        className="p-1.5 rounded-lg bg-slate-50 text-slate-400 hover:text-red-500 hover:bg-red-50"
+                        title="Remove certification"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                     
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                       <div className="space-y-2">
@@ -1776,7 +2776,7 @@ function BuilderEditContent() {
             </section>
             
             {/* Languages */}
-            <section className="space-y-8">
+            <section id="section-languages" className="space-y-8 scroll-mt-20">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-4">
                   <div className="w-12 h-12 rounded-2xl bg-cyan-50 border border-cyan-100 flex items-center justify-center text-xl shadow-sm">🌍</div>
@@ -1829,7 +2829,7 @@ function BuilderEditContent() {
             </section>
             
             {/* Interests */}
-            <section className="space-y-8">
+            <section id="section-interests" className="space-y-8 scroll-mt-20">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-4">
                   <div className="w-12 h-12 rounded-2xl bg-purple-50 border border-purple-100 flex items-center justify-center text-xl shadow-sm">🎨</div>
@@ -1867,7 +2867,7 @@ function BuilderEditContent() {
             </section>
             
             {/* References */}
-            <section className="space-y-8">
+            <section id="section-references" className="space-y-8 scroll-mt-20">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-4">
                   <div className="w-12 h-12 rounded-2xl bg-pink-50 border border-pink-100 flex items-center justify-center text-xl shadow-sm">👥</div>
@@ -2054,7 +3054,39 @@ function BuilderEditContent() {
                     <span className="text-xs font-bold text-slate-400">Click any card to boost your score</span>
                   </div>
 
-                  {/* Card 1: Missing Skills / Keywords */}
+                  {/* 4-Pillar Honest ATS Breakdown */}
+                  {atsResult?.breakdown && (
+                    <div className="p-5 rounded-2xl bg-white border border-slate-200 shadow-xs space-y-3">
+                      <h4 className="text-xs font-black uppercase tracking-widest text-slate-500">
+                        4-Pillar ATS Score Breakdown
+                      </h4>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                        {[
+                          { label: 'Keywords', val: atsResult.breakdown.keywordScore },
+                          { label: 'Impact', val: atsResult.breakdown.impactScore },
+                          { label: 'Completeness', val: atsResult.breakdown.completenessScore },
+                          { label: 'Clarity', val: atsResult.breakdown.clarityScore },
+                        ].map((pillar) => (
+                          <div key={pillar.label} className="p-3 rounded-xl bg-slate-50 border border-slate-100 space-y-1.5">
+                            <div className="flex items-center justify-between text-[11px] font-bold">
+                              <span className="text-slate-500">{pillar.label}</span>
+                              <span className={pillar.val >= 80 ? 'text-emerald-600' : pillar.val >= 55 ? 'text-amber-600' : 'text-rose-600'}>
+                                {pillar.val}%
+                              </span>
+                            </div>
+                            <div className="w-full h-1.5 bg-slate-200 rounded-full overflow-hidden">
+                              <div
+                                className={`h-full rounded-full ${pillar.val >= 80 ? 'bg-emerald-500' : pillar.val >= 55 ? 'bg-amber-500' : 'bg-rose-500'}`}
+                                style={{ width: `${pillar.val}%` }}
+                              />
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Card 1: Missing & Matched Keywords */}
                   <div className="p-6 rounded-2xl bg-white border border-slate-200 shadow-sm space-y-4 hover:border-indigo-200 transition-all">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                       <div className="space-y-1">
@@ -2064,7 +3096,7 @@ function BuilderEditContent() {
                         </div>
                         <p className="text-xs text-slate-500 font-medium">
                           {atsResult?.keywordsMissing && atsResult.keywordsMissing.length > 0
-                            ? `Found ${atsResult.keywordsMissing.length} skills frequently requested for ${atsTargetJob || 'this role'}.`
+                            ? `Found ${atsResult.keywordsMissing.length} missing keywords for ${atsTargetJob || 'this role'}. Tap only skills you genuinely have experience with.`
                             : `You currently have ${(data.skills || []).length} skills listed on your resume.`}
                         </p>
                       </div>
@@ -2075,10 +3107,29 @@ function BuilderEditContent() {
                           onClick={handleAddAllMissingKeywords}
                           className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white font-black text-xs shadow-md shadow-amber-500/20 transition-all flex items-center gap-1.5 active:scale-95 shrink-0"
                         >
-                          <Sparkles className="w-3.5 h-3.5" /> Add All Missing Skills (+15 pts)
+                          <Sparkles className="w-3.5 h-3.5" /> Add All Matching Skills
                         </button>
                       )}
                     </div>
+
+                    {atsResult?.keywordsMatched && atsResult.keywordsMatched.length > 0 && (
+                      <div className="space-y-2 pt-1">
+                        <p className="text-[10px] font-black uppercase tracking-widest text-emerald-700">
+                          Matched in Your Resume ({atsResult.keywordsMatched.length})
+                        </p>
+                        <div className="flex flex-wrap gap-1.5">
+                          {atsResult.keywordsMatched.map((kw, i) => (
+                            <span
+                              key={`m-${i}`}
+                              className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-xs font-bold text-emerald-800"
+                            >
+                              <CheckCircle2 className="w-3 h-3 text-emerald-600" />
+                              {kw}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
 
                     {atsResult?.keywordsMissing && atsResult.keywordsMissing.length > 0 ? (
                       <div className="flex flex-wrap gap-2 pt-2">
@@ -2248,45 +3299,105 @@ function BuilderEditContent() {
             {/* Step 3: Cover Letter Generator */}
             {(onboardingStatus === 'step_3_cover_letter' || (!isOnboarding && activeTab === 'cover_letter')) && (
               <section className="space-y-8">
-                <div className="flex items-center gap-4">
-                  <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-emerald-500 to-teal-600 flex items-center justify-center shadow-lg shadow-emerald-500/25">
-                    <Mail className="w-7 h-7 text-white" />
+                <div className="flex flex-wrap items-center justify-between gap-4">
+                  <div className="flex items-center gap-4">
+                    <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-emerald-500 to-teal-600 flex items-center justify-center shadow-lg shadow-emerald-500/25">
+                      <Mail className="w-7 h-7 text-white" />
+                    </div>
+                    <div>
+                      <h2 className="text-2xl font-black text-slate-900 tracking-tight">Cover Letter Studio</h2>
+                      <p className="text-slate-500 font-medium">Grounded in your resume achievements &amp; target job description</p>
+                    </div>
                   </div>
-                  <div>
-                    <h2 className="text-2xl font-black text-slate-900 tracking-tight">Cover Letter Generator</h2>
-                    <p className="text-slate-500 font-medium">AI-powered cover letter tailored to your target role</p>
-                  </div>
+                  <Link
+                    href={clId ? `/cover-letter/builder?id=${clId}` : `/cover-letter/builder${resumeId ? `?resumeId=${resumeId}` : ''}`}
+                    className="text-xs font-bold text-emerald-700 hover:text-emerald-800 px-3 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 transition-colors"
+                  >
+                    Open Full Studio →
+                  </Link>
                 </div>
 
-                <div className="p-8 rounded-3xl bg-gradient-to-br from-emerald-50 to-teal-50 border border-emerald-100 space-y-6">
+                <div className="p-6 sm:p-8 rounded-3xl bg-gradient-to-br from-emerald-50 to-teal-50 border border-emerald-100 space-y-5">
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <div className="space-y-2">
+                    <div className="space-y-1.5">
                       <label className="text-[10px] text-slate-500 font-black uppercase tracking-[0.2em]">Target Job Title</label>
                       <input
                         type="text"
-                        className="w-full bg-white border border-slate-200 rounded-2xl px-5 py-4 focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/10 outline-none transition-all font-medium"
+                        className="w-full bg-white border border-slate-200 rounded-2xl px-4 py-3 focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/10 outline-none transition-all font-medium text-sm"
                         placeholder="e.g. Product Manager"
                         value={clJobTitle}
                         onChange={(e) => setClJobTitle(e.target.value)}
                       />
                     </div>
-                    <div className="space-y-2">
-                      <label className="text-[10px] text-slate-500 font-black uppercase tracking-[0.2em]">Company Name</label>
+                    <div className="space-y-1.5">
+                      <label className="text-[10px] text-slate-500 font-black uppercase tracking-[0.2em]">Company Name (Optional)</label>
                       <input
                         type="text"
-                        className="w-full bg-white border border-slate-200 rounded-2xl px-5 py-4 focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/10 outline-none transition-all font-medium"
-                        placeholder="e.g. Google"
+                        className="w-full bg-white border border-slate-200 rounded-2xl px-4 py-3 focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/10 outline-none transition-all font-medium text-sm"
+                        placeholder="e.g. Stripe"
                         value={clCompany}
                         onChange={(e) => setClCompany(e.target.value)}
                       />
                     </div>
                   </div>
+
+                  {/* Tone Selector Pills */}
+                  <div className="space-y-1.5">
+                    <label className="text-[10px] text-slate-500 font-black uppercase tracking-[0.2em]">Tone &amp; Voice</label>
+                    <div className="grid grid-cols-2 gap-2">
+                      {COVER_LETTER_TONES.map((t) => (
+                        <button
+                          key={t}
+                          type="button"
+                          onClick={() => setClTone(t)}
+                          className={`px-3 py-2 rounded-xl text-xs font-bold border transition-all text-left ${
+                            clTone === t
+                              ? 'bg-emerald-600 border-emerald-600 text-white shadow-sm'
+                              : 'bg-white border-slate-200 text-slate-600 hover:border-emerald-300'
+                          }`}
+                        >
+                          {t}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Collapsible Job Description & Recipient */}
+                  <div className="rounded-2xl bg-white/80 border border-emerald-200/70 overflow-hidden">
+                    <button
+                      type="button"
+                      onClick={() => setIsClJdOpen((v) => !v)}
+                      className="w-full px-4 py-3 flex items-center justify-between text-xs font-bold text-slate-600 hover:text-slate-900"
+                    >
+                      <span>Job Description &amp; Hiring Manager (Optional)</span>
+                      {isClJdOpen ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                    </button>
+                    {isClJdOpen && (
+                      <div className="px-4 pb-4 space-y-3 border-t border-emerald-100 pt-3">
+                        <input
+                          type="text"
+                          value={clRecipient}
+                          onChange={(e) => setClRecipient(e.target.value)}
+                          placeholder="Hiring manager name (optional)"
+                          className="w-full bg-white border border-slate-200 rounded-xl px-3.5 py-2.5 text-sm outline-none focus:border-emerald-500"
+                        />
+                        <textarea
+                          rows={4}
+                          value={clJobDescription || atsJobDescription}
+                          onChange={(e) => setClJobDescription(e.target.value)}
+                          placeholder="Paste the job posting so AI matches your achievements to the role..."
+                          className="w-full bg-white border border-slate-200 rounded-xl px-3.5 py-2.5 text-sm outline-none focus:border-emerald-500 resize-y"
+                        />
+                      </div>
+                    )}
+                  </div>
+
                   <button
                     onClick={handleGenerateCoverLetter}
-                    disabled={isGeneratingCL || !clJobTitle.trim()}
-                    className="w-full py-3 rounded-xl bg-emerald-600 text-white font-bold text-xs sm:text-sm hover:bg-emerald-700 transition-all disabled:opacity-50 flex items-center justify-center gap-2 active:scale-[0.98] shadow-md shadow-emerald-600/20"
+                    disabled={isGeneratingCL || Boolean(rewritingCLMode) || !clJobTitle.trim()}
+                    className="w-full py-3.5 rounded-xl bg-emerald-600 text-white font-bold text-xs sm:text-sm hover:bg-emerald-700 transition-all disabled:opacity-50 flex items-center justify-center gap-2 active:scale-[0.98] shadow-md shadow-emerald-600/20"
                   >
-                    {isGeneratingCL ? <><Loader2 className="w-3.5 h-3.5 animate-spin" /> Generating...</> : <><Sparkles className="w-3.5 h-3.5" /> Generate Cover Letter</>}
+                    {isGeneratingCL ? <><Loader2 className="w-4 h-4 animate-spin" /> Generating...</> : <><Sparkles className="w-4 h-4" /> {clContent.trim() ? 'Regenerate Cover Letter' : 'Generate Cover Letter'}</>}
                   </button>
                   {isMatching && (
                     <p className="text-xs font-semibold text-emerald-700 animate-pulse flex items-center gap-1.5 justify-center mt-2">
@@ -2295,43 +3406,100 @@ function BuilderEditContent() {
                   )}
                 </div>
 
-                {clContent !== undefined && clContent !== null && clContent !== '' && (
-                  <div className="p-8 rounded-3xl bg-white border border-slate-200 shadow-sm space-y-4">
-                    <div className="flex items-center justify-between">
-                      <h3 className="font-bold text-slate-900 flex items-center gap-2"><CheckCircle2 className="w-4 h-4 text-emerald-500" /> Your Cover Letter</h3>
-                      <div className="flex items-center gap-2">
-                        <button
-                          onClick={() => handleSaveCoverLetter(clContent)}
-                          disabled={isSavingCL}
-                          className="text-xs font-bold text-emerald-600 hover:text-emerald-700 transition-colors px-3 py-1.5 rounded-lg hover:bg-emerald-50 border border-emerald-100 flex items-center gap-1.5 disabled:opacity-50"
-                        >
-                          {isSavingCL ? (
-                            <Loader2 className="w-3 h-3 animate-spin" />
-                          ) : (
-                            <Save className="w-3.5 h-3.5" />
-                          )}
-                          Save Changes
-                        </button>
-                        <button
-                          onClick={() => {
-                            navigator.clipboard.writeText(clContent);
-                            toast.success("Cover letter copied to clipboard!");
-                          }}
-                          className="text-xs font-bold text-blue-600 hover:text-blue-700 transition-colors px-3 py-1.5 rounded-lg hover:bg-blue-50 border border-blue-100 flex items-center gap-1.5"
-                        >
-                          Copy
-                        </button>
+                {clContent !== undefined && clContent !== null && clContent !== '' && (() => {
+                  const clStats = computeCoverLetterStats(clContent);
+                  return (
+                    <div className="p-6 sm:p-8 rounded-3xl bg-white border border-slate-200 shadow-sm space-y-4">
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div>
+                          <h3 className="font-bold text-slate-900 flex items-center gap-2">
+                            <CheckCircle2 className="w-4 h-4 text-emerald-500" /> Your Cover Letter
+                          </h3>
+                          <p className="text-[11px] font-bold text-slate-400 mt-0.5">
+                            {clStats.wordCount} words • ~{clStats.readingSeconds}s read
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => handleSaveCoverLetter(clContent)}
+                            disabled={isSavingCL}
+                            className="text-xs font-bold text-emerald-700 hover:bg-emerald-50 px-2.5 py-1.5 rounded-lg border border-emerald-200 flex items-center gap-1 disabled:opacity-50"
+                          >
+                            {isSavingCL ? <Loader2 className="w-3 h-3 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                            Save
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigator.clipboard.writeText(clContent);
+                              toast.success("Cover letter copied to clipboard!");
+                            }}
+                            className="text-xs font-bold text-blue-600 hover:bg-blue-50 px-2.5 py-1.5 rounded-lg border border-blue-200"
+                          >
+                            Copy
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleExportCoverLetter('pdf')}
+                            disabled={Boolean(exportingCLFormat)}
+                            className="text-xs font-bold text-slate-700 hover:bg-slate-100 px-2.5 py-1.5 rounded-lg border border-slate-200 flex items-center gap-1 disabled:opacity-50"
+                          >
+                            {exportingCLFormat === 'pdf' ? <Loader2 className="w-3 h-3 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+                            PDF
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleExportCoverLetter('docx')}
+                            disabled={Boolean(exportingCLFormat)}
+                            className="text-xs font-bold text-slate-700 hover:bg-slate-100 px-2.5 py-1.5 rounded-lg border border-slate-200 flex items-center gap-1 disabled:opacity-50"
+                          >
+                            {exportingCLFormat === 'docx' ? <Loader2 className="w-3 h-3 animate-spin" /> : <FileText className="w-3.5 h-3.5" />}
+                            DOCX
+                          </button>
+                        </div>
                       </div>
+
+                      {/* AI Rewrite Quick Actions */}
+                      <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                        {clPrevContent !== null && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const prev = clPrevContent;
+                              setClPrevContent(clContent);
+                              setClContent(prev);
+                              toast.info('Reverted cover letter.');
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs flex items-center gap-1"
+                          >
+                            <Undo2 className="w-3 h-3" /> Undo
+                          </button>
+                        )}
+                        {(['polish', 'shorter', 'stronger'] as const).map((m) => (
+                          <button
+                            key={m}
+                            type="button"
+                            onClick={() => handleRewriteCoverLetter(m)}
+                            disabled={Boolean(rewritingCLMode) || isGeneratingCL}
+                            className="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold text-xs flex items-center gap-1 disabled:opacity-50 capitalize"
+                          >
+                            {rewritingCLMode === m ? <Loader2 className="w-3 h-3 animate-spin" /> : <Sparkles className="w-3 h-3" />}
+                            {m}
+                          </button>
+                        ))}
+                      </div>
+
+                      <textarea
+                        value={clContent}
+                        onChange={(e) => setClContent(e.target.value)}
+                        placeholder="Your cover letter content will appear here..."
+                        rows={15}
+                        className="w-full p-5 border border-slate-200 rounded-2xl outline-none focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/10 transition-all font-serif leading-relaxed text-base text-slate-800 placeholder:text-slate-300 resize-y"
+                      />
                     </div>
-                    <textarea
-                      value={clContent}
-                      onChange={(e) => setClContent(e.target.value)}
-                      placeholder="Your cover letter content will appear here..."
-                      rows={15}
-                      className="w-full p-6 border border-slate-200 rounded-2xl outline-none focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/10 transition-all font-serif leading-relaxed text-base text-slate-800 placeholder:text-slate-300 resize-y"
-                    />
-                  </div>
-                )}
+                  );
+                })()}
 
                 {((!isOnboarding && activeTab === 'cover_letter') || (isOnboarding && onboardingStatus === 'step_3_cover_letter')) && (
                   <div className="pt-8 border-t border-slate-100 flex items-center justify-between gap-3">
@@ -2426,6 +3594,8 @@ function BuilderEditContent() {
             <div className="px-6 py-2 bg-slate-50/80 border-t border-slate-100 w-full min-w-0 overflow-hidden">
               <LiveTemplateBar
                 currentTemplateId={templateId}
+                isPremium={premium}
+                onUpgradeRequired={handleTemplateUpgradeRequired}
                 onSelectTemplate={(id) => setTemplateId(id)}
                 onOpenFullGallery={() => setIsTemplateModalOpen(true)}
               />
@@ -2463,7 +3633,8 @@ function BuilderEditContent() {
             )}
           </div>
           
-          {/* Zoom Controls Overlay */}
+          {/* Zoom Controls Overlay (Live Preview only — PDF viewer has built-in zoom) */}
+          {isPreviewMode === 'live' && (
           <div className="absolute bottom-6 left-1/2 -translate-x-1/2 flex items-center gap-4 bg-white/95 backdrop-blur-md border border-slate-200/90 px-6 py-2 rounded-full z-20 shadow-xl shadow-slate-900/10">
              <button 
                onClick={() => setZoomScale(prev => Math.max(0.4, prev - 0.05))}
@@ -2485,6 +3656,7 @@ function BuilderEditContent() {
                <ZoomIn className="w-4 h-4" />
              </button>
           </div>
+          )}
         </section>
       </div>
 
@@ -2658,7 +3830,10 @@ function BuilderEditContent() {
             onClick={() => setIsTemplateModalOpen(false)}
           />
           <div className="relative w-full max-w-7xl h-[92vh] max-h-[95vh] bg-white rounded-[32px] shadow-2xl overflow-hidden animate-in zoom-in-95 duration-250 flex flex-col">
-            <TemplateGallery onClose={() => setIsTemplateModalOpen(false)} />
+            <TemplateGallery
+              onClose={() => setIsTemplateModalOpen(false)}
+              onUpgradeRequired={handleTemplateUpgradeRequired}
+            />
           </div>
         </div>
       )}
@@ -2843,7 +4018,7 @@ function BuilderEditContent() {
         score={displayScore}
         resumeId={resumeId}
         targetJobTitle={atsTargetJob || matchedJob?.title || deriveJobTitleFromResume(data) || "Professional"}
-        onExportPDF={handleExportPDF}
+        onExportPDF={() => handleExportResume('pdf')}
       />
     </div>
   );

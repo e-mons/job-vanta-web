@@ -16,12 +16,14 @@ import {
   Settings,
   Bookmark,
   CreditCard,
-  Headphones
+  Headphones,
+  Sparkles
 } from "lucide-react";
 import { createClient } from "@/utils/supabase/client";
 import { useJobStore } from "@/store/useJobStore";
 import { useResumeStore } from "@/store/useResumeStore";
 import { useSubscriptionStore } from "@/store/useSubscription";
+import { getPlanDisplayName } from "@/config/planCatalog";
 import { useNotificationStore } from "@/store/useNotificationStore";
 import { useAgentTrackerStore } from "@/store/useAgentTrackerStore";
 import { toast } from "sonner";
@@ -31,7 +33,9 @@ export default function DashboardSidebar() {
   const router = useRouter();
   const { savedJobs, fetchSavedJobs, reset: resetJobs } = useJobStore();
   const { reset: resetResumes } = useResumeStore();
-  const { status: subStatus } = useSubscriptionStore();
+  const { getPlanTier } = useSubscriptionStore();
+  const planTier = getPlanTier();
+  const planName = getPlanDisplayName(planTier);
   const unreadCount = useNotificationStore((s) => s.unreadCount);
   const agentStatus = useAgentTrackerStore((s) => s.status);
   const isAgentActive = agentStatus === "queued" || agentStatus === "checking" || agentStatus === "applying" || agentStatus === "needs_info" || agentStatus === "action_required";
@@ -46,6 +50,8 @@ export default function DashboardSidebar() {
       await supabase.auth.signOut();
       resetJobs();
       resetResumes();
+      useNotificationStore.getState().resetLocalOnly();
+      useSubscriptionStore.getState().reset();
       toast.success("Signed out successfully");
       window.location.href = "/";
     } catch (err) {
@@ -66,6 +72,7 @@ export default function DashboardSidebar() {
       href: "/applications",
       isLive: isAgentActive,
     },
+    { icon: <Sparkles className="w-5 h-5" />, label: "AI Career Coach", href: "/dashboard/coach" },
     { icon: <CreditCard className="w-5 h-5" />, label: "Billing & Plans", href: "/dashboard/billing" },
     { icon: <Bell className="w-5 h-5" />, label: "Notifications", href: "/dashboard/notifications" },
     { icon: <Headphones className="w-5 h-5" />, label: "Help & Support", href: "/dashboard/support" },
@@ -74,6 +81,7 @@ export default function DashboardSidebar() {
 
   const isActive = (href: string) => {
     if (href === '/dashboard') return pathname === '/dashboard';
+    if (href === '/dashboard/coach') return pathname.startsWith('/dashboard/coach');
     if (href === '/dashboard/billing') return pathname.startsWith('/dashboard/billing');
     if (href === '/dashboard/support') return pathname.startsWith('/dashboard/support');
     if (href === '/jobs/saved') return pathname === '/jobs/saved';
@@ -144,15 +152,15 @@ export default function DashboardSidebar() {
         <div className="glass p-6 rounded-[2rem] border border-blue-100 bg-blue-50/50">
           <p className="text-[10px] font-black text-slate-400 uppercase tracking-[0.2em] mb-1">Your Plan</p>
           <p className="text-sm font-black text-slate-900 leading-tight mb-4">
-            {subStatus === 'active' || subStatus === 'trialing' ? 'Premium Plan' : 'Free Plan'}
+            {planName} Plan
           </p>
           <p className="text-sm font-bold text-slate-900 mb-4">
-            {subStatus === 'active' || subStatus === 'trialing' 
-              ? 'You have full access to AI features' 
+            {planTier !== 'free'
+              ? 'You have full access to AI features'
               : 'Upgrade to unlock AI resume optimization'}
           </p>
-          <Link href="/pricing" className="text-xs font-black text-blue-600 underline">
-            {subStatus === 'active' || subStatus === 'trialing' ? 'View Details' : 'Upgrade Now'}
+          <Link href={planTier !== 'free' ? "/dashboard/billing" : "/pricing"} className="text-xs font-black text-blue-600 underline">
+            {planTier !== 'free' ? 'Manage Plan & Quotas' : 'Upgrade Now'}
           </Link>
         </div>
       </div>

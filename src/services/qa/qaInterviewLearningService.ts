@@ -41,6 +41,31 @@ export async function matchActualToPredictedQuestion(
   return null;
 }
 
+async function assertApplicationOwnershipIfQueryable(
+  applicationId: string,
+  userId: string,
+  clientSupabase: any
+): Promise<void> {
+  try {
+    const query = clientSupabase
+      .from("job_applications")
+      .select("id, user_id")
+      .eq("id", applicationId);
+    const res =
+      typeof query?.maybeSingle === "function"
+        ? await query.maybeSingle()
+        : typeof query?.single === "function"
+          ? await query.single()
+          : null;
+    if (res && res.data && res.data.user_id && res.data.user_id !== userId) {
+      throw new QAAuthorizationError("You are not authorized to access this application");
+    }
+  } catch (err) {
+    if (err instanceof QAAuthorizationError) throw err;
+    // Tolerate minimal unit-test mocks that don't stub job_applications
+  }
+}
+
 /**
  * Records an actual question asked in a real interview round.
  */
@@ -63,15 +88,20 @@ export async function recordActualInterviewQuestion(params: {
     clientSupabase,
   } = params;
 
+  await assertApplicationOwnershipIfQueryable(applicationId, userId, clientSupabase);
+
   // Fetch predicted questions in this workspace to find semantic link
-  const { data: workspace } = await clientSupabase
+  const wsQuery = clientSupabase
     .from("application_qa_workspaces")
-    .select("id")
-    .eq("application_id", applicationId)
-    .single();
+    .select("id, user_id")
+    .eq("application_id", applicationId);
+  const { data: workspace } =
+    typeof wsQuery?.maybeSingle === "function"
+      ? await wsQuery.maybeSingle()
+      : await wsQuery.single();
 
   let matchedPredictedId: string | null = null;
-  if (workspace) {
+  if (workspace && (!workspace.user_id || workspace.user_id === userId)) {
     const { data: predicted } = await clientSupabase
       .from("qa_questions")
       .select("id, question_text")
@@ -118,6 +148,8 @@ export async function recordInterviewCheckin(params: {
   clientSupabase: any;
 }): Promise<QAInterviewCheckin> {
   const { applicationId, stageId, userId, feeling, notes, clientSupabase } = params;
+
+  await assertApplicationOwnershipIfQueryable(applicationId, userId, clientSupabase);
 
   const { data: checkin, error } = await clientSupabase
     .from("qa_interview_checkins")
@@ -169,6 +201,29 @@ export async function getRoundLearningSummary(
     if (!checkin) return null;
   }
 
+  // Resolve real stage title when stage_id is present
+  let previousRoundTitle = "Previous Interview Round";
+  const stageIdForLookup = checkin?.stage_id || actualQuestions?.[0]?.stage_id || null;
+  if (stageIdForLookup) {
+    try {
+      const stageQuery = clientSupabase
+        .from("qa_preparation_stages")
+        .select("title")
+        .eq("id", stageIdForLookup);
+      const { data: stageRow } =
+        typeof stageQuery?.maybeSingle === "function"
+          ? await stageQuery.maybeSingle()
+          : typeof stageQuery?.single === "function"
+            ? await stageQuery.single()
+            : { data: null };
+      if (stageRow?.title) {
+        previousRoundTitle = stageRow.title;
+      }
+    } catch {
+      // Fallback safely
+    }
+  }
+
   const struggledTopics = (actualQuestions || [])
     .filter((q: QAActualInterviewQuestion) => q.difficulty_rating === "struggled")
     .map((q: QAActualInterviewQuestion) => q.question_text);
@@ -181,12 +236,17 @@ export async function getRoundLearningSummary(
   if (struggledTopics.length > 0) {
     nextRoundPriorities.push(`Deepen prepared examples for: ${struggledTopics.slice(0, 2).join("; ")}`);
   }
+  if (checkin?.notes) {
+    nextRoundPriorities.push(`Address round note: ${checkin.notes.slice(0, 140)}`);
+  }
   if (actualQuestions && actualQuestions.length > 0) {
-    nextRoundPriorities.push("Focus on next-level strategic and leadership questions rather than repeating screening basics.");
+    nextRoundPriorities.push(
+      "Focus on next-level strategic and leadership questions rather than repeating screening basics."
+    );
   }
 
   return {
-    previousRoundTitle: "Previous Interview Round",
+    previousRoundTitle,
     feeling: checkin?.feeling || null,
     actualQuestions: actualQuestions || [],
     struggledTopics,

@@ -16,6 +16,9 @@ import {
   Calendar,
   DollarSign
 } from "lucide-react";
+import { toast } from "sonner";
+import { PLAN_DISPLAY_NAMES, PLAN_PRICING_MONTHLY_USD, resolvePlanTier } from "@/config/planCatalog";
+import { calculatePaidMrrSummary } from "@/utils/adminCommercialHelpers";
 import type { AdminSubscriptionRecord } from "@shared/types";
 
 export default function AdminBillingPage() {
@@ -25,6 +28,7 @@ export default function AdminBillingPage() {
 
   // Filters
   const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
 
   // Override Modal
@@ -36,13 +40,18 @@ export default function AdminBillingPage() {
   const [submittingOverride, setSubmittingOverride] = useState(false);
   const [successToast, setSuccessToast] = useState<string | null>(null);
 
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearch(search.trim()), 300);
+    return () => clearTimeout(timer);
+  }, [search]);
+
   const fetchSubscriptions = useCallback(async () => {
     try {
       setLoading(true);
       setError(null);
       const params = new URLSearchParams();
       if (statusFilter !== "all") params.set("status", statusFilter);
-      if (search.trim()) params.set("search", search.trim());
+      if (debouncedSearch) params.set("search", debouncedSearch);
 
       const res = await fetch(`/api/admin/billing/subscriptions?${params.toString()}`);
       if (!res.ok) throw new Error("Failed to load subscriptions");
@@ -53,7 +62,7 @@ export default function AdminBillingPage() {
     } finally {
       setLoading(false);
     }
-  }, [statusFilter, search]);
+  }, [statusFilter, debouncedSearch]);
 
   useEffect(() => {
     fetchSubscriptions();
@@ -98,22 +107,20 @@ export default function AdminBillingPage() {
       }
 
       setSuccessToast(`Successfully updated subscription for ${selectedSub.userEmail} to ${overridePlan.toUpperCase()}.`);
+      toast.success(`Updated ${selectedSub.userEmail} to ${PLAN_DISPLAY_NAMES[overridePlan]}.`);
       setSelectedSub(null);
       fetchSubscriptions();
       setTimeout(() => setSuccessToast(null), 4000);
     } catch (err: any) {
-      alert(err.message || "Failed to update subscription");
+      toast.error(err.message || "Failed to update subscription");
     } finally {
       setSubmittingOverride(false);
     }
   };
 
-  // Stats calculation
-  const totalActive = subscriptions.filter(s => s.status === "active").length;
-  const totalPastDue = subscriptions.filter(s => s.status === "past_due").length;
-  const mrrTotal = subscriptions
-    .filter(s => s.status === "active")
-    .reduce((acc, curr) => acc + (curr.amountMonthly || (curr.planId === "unlimited" ? 99 : 29)), 0);
+  // Canonical paid MRR stats calculation using planCatalog ($19 Pro / $49 Accelerator)
+  const { activePaidCount: totalActive, mrr: mrrTotal } = calculatePaidMrrSummary(subscriptions);
+  const totalPastDue = subscriptions.filter((s) => s.status === "past_due").length;
 
   return (
     <div className="space-y-8 pb-12">
@@ -243,19 +250,29 @@ export default function AdminBillingPage() {
                         </div>
                         <div>
                           <p className="font-bold text-slate-900">{sub.userName || sub.userEmail}</p>
+                          <p className="text-[11px] text-slate-500">{sub.userEmail}</p>
                           <p className="text-[10px] text-slate-400 font-mono">{sub.userId.slice(0, 8)}...</p>
                         </div>
                       </div>
                     </td>
 
                     <td className="py-3.5 px-4">
-                      <span className={`inline-flex items-center px-2.5 py-0.5 rounded-md font-bold text-[11px] ${
-                        sub.planId === "unlimited" 
-                          ? "bg-purple-100 text-purple-800" 
-                          : "bg-blue-100 text-blue-800"
-                      }`}>
-                        {sub.planId?.toUpperCase() || "PRO"}
-                      </span>
+                      {(() => {
+                        const tier = resolvePlanTier(sub.planId);
+                        return (
+                          <span
+                            className={`inline-flex items-center px-2.5 py-0.5 rounded-md font-bold text-[11px] ${
+                              tier === "unlimited"
+                                ? "bg-purple-100 text-purple-800"
+                                : tier === "pro"
+                                ? "bg-blue-100 text-blue-800"
+                                : "bg-slate-100 text-slate-700"
+                            }`}
+                          >
+                            {PLAN_DISPLAY_NAMES[tier]}
+                          </span>
+                        );
+                      })()}
                     </td>
 
                     <td className="py-3.5 px-4 font-black text-slate-900">
@@ -336,13 +353,13 @@ export default function AdminBillingPage() {
                       key={p}
                       type="button"
                       onClick={() => setOverridePlan(p)}
-                      className={`py-2 px-3 rounded-xl font-bold text-xs capitalize transition-all cursor-pointer border ${
+                      className={`py-2 px-2 rounded-xl font-bold text-[11px] transition-all cursor-pointer border ${
                         overridePlan === p
                           ? "bg-blue-600 text-white border-blue-600 shadow-xs"
                           : "bg-white text-slate-700 border-slate-200 hover:bg-slate-50"
                       }`}
                     >
-                      {p}
+                      {PLAN_DISPLAY_NAMES[p]} (${PLAN_PRICING_MONTHLY_USD[p]})
                     </button>
                   ))}
                 </div>

@@ -17,8 +17,10 @@ import {
   Camera,
   LogOut,
   Save,
-  Loader2
+  Loader2,
+  Sparkles
 } from "lucide-react";
+import Link from "next/link";
 import DashboardLayout from "@/components/layouts/DashboardLayout";
 import { createClient } from "@/utils/supabase/client";
 import { PLANS } from "@/config/plans";
@@ -26,12 +28,14 @@ import { useSubscriptionStore } from "@/store/useSubscription";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import ApplicationInformationSection from "@/components/jobs/ApplicationInformationSection";
+import { AccountSecurityPanel } from "@/components/settings/AccountSecurityPanel";
 
 export default function SettingsPage() {
   const [activeTab, setActiveTab] = useState<'profile' | 'subscription' | 'security' | 'notifications'>('profile');
   const [user, setUser] = useState<any>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
+  const [isSendingReset, setIsSendingReset] = useState(false);
   const { status: subStatus, planId, currentPeriodEnd, fetchSubscription, getPlanTier } = useSubscriptionStore();
   const router = useRouter();
 
@@ -94,20 +98,32 @@ export default function SettingsPage() {
 
   const handleAvatarUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file) return;
+    if (!file || !user?.id) return;
+
+    const ALLOWED_TYPES = ["image/jpeg", "image/png", "image/webp"];
+    const MAX_BYTES = 5 * 1024 * 1024; // 5MB
+    if (!ALLOWED_TYPES.includes(file.type)) {
+      toast.error("Please upload a JPG, PNG, or WebP image.");
+      return;
+    }
+    if (file.size > MAX_BYTES) {
+      toast.error("Avatar image must be 5 MB or smaller.");
+      return;
+    }
 
     setIsSaving(true);
     const supabase = createClient();
-    
-    // 1. Upload to Supabase Storage
-    const fileExt = file.name.split('.').pop();
-    const fileName = `${user.id}-${Math.random()}.${fileExt}`;
-    const { data, error: uploadError } = await supabase.storage
+    const previousUrl = profileForm.avatarUrl;
+
+    // 1. Upload to Supabase Storage under `{user.id}/...`
+    const fileExt = file.type === "image/png" ? "png" : file.type === "image/webp" ? "webp" : "jpg";
+    const fileName = `${user.id}/avatar-${Date.now()}.${fileExt}`;
+    const { error: uploadError } = await supabase.storage
       .from('avatars')
-      .upload(fileName, file);
+      .upload(fileName, file, { contentType: file.type, upsert: true });
 
     if (uploadError) {
-      toast.error("Error uploading image. Please ensure an 'avatars' bucket exists in your Supabase storage.");
+      toast.error(uploadError.message || "Error uploading image.");
       setIsSaving(false);
       return;
     }
@@ -122,11 +138,19 @@ export default function SettingsPage() {
       data: { avatar_url: publicUrl }
     });
 
-    if (user?.id) {
-      await supabase.from('profiles').update({
-        avatar_url: publicUrl,
-        updated_at: new Date().toISOString(),
-      }).eq('id', user.id);
+    await supabase.from('profiles').update({
+      avatar_url: publicUrl,
+      updated_at: new Date().toISOString(),
+    }).eq('id', user.id);
+
+    // 4. Clean up previous avatar object in our bucket to prevent storage leaks
+    if (previousUrl && previousUrl.includes('/storage/v1/object/public/avatars/')) {
+      const oldPath = decodeURIComponent(
+        previousUrl.split('/storage/v1/object/public/avatars/')[1]?.split('?')[0] || ''
+      );
+      if (oldPath && oldPath !== fileName) {
+        supabase.storage.from('avatars').remove([oldPath]).catch(() => {});
+      }
     }
 
     if (updateError) {
@@ -169,60 +193,95 @@ export default function SettingsPage() {
   };
 
   const handleChangePassword = async () => {
-    const supabase = createClient();
-    const { error } = await supabase.auth.resetPasswordForEmail(user.email);
-    if (error) {
-      toast.error(error.message);
-    } else {
-      toast.success("A 6-digit password reset code has been sent to your email!");
-      router.push(`/forgot-password?email=${encodeURIComponent(user.email)}`);
+    if (!user?.email || isSendingReset) return;
+    setIsSendingReset(true);
+    try {
+      const supabase = createClient();
+      const { error } = await supabase.auth.resetPasswordForEmail(user.email);
+      if (error) {
+        const isRateLimit =
+          error.status === 429 ||
+          error.code === "over_email_send_rate_limit" ||
+          (error.message || "").toLowerCase().includes("rate") ||
+          (error.message || "").toLowerCase().includes("after");
+        if (isRateLimit) {
+          const match = (error.message || "").match(/(\d+)\s*seconds?/i);
+          const secs = match ? match[1] : "60";
+          toast.info("A reset code was already sent recently. Enter it on the next screen.");
+          router.push(
+            `/forgot-password?email=${encodeURIComponent(user.email)}&step=enter_code&cooldown=${secs}`
+          );
+          return;
+        }
+        toast.error(error.message);
+      } else {
+        toast.success("A 6-digit password reset code has been sent to your email!");
+        router.push(
+          `/forgot-password?email=${encodeURIComponent(user.email)}&step=enter_code&cooldown=60`
+        );
+      }
+    } finally {
+      setIsSendingReset(false);
     }
   };
 
-  const handleDeactivateAccount = async () => {
-    toast.warning("Are you sure you want to deactivate your account?", {
-      description: "This action is irreversible.",
-      action: {
-        label: "Deactivate",
-        onClick: async () => {
-          const supabase = createClient();
-          toast.info("Account deactivation requested. Our team will process your request.");
-          await supabase.auth.signOut();
-          router.push("/");
-        }
-      },
-      cancel: {
-        label: "Cancel",
-        onClick: () => {}
-      }
-    });
-  };
-
-  const [notificationPrefs, setNotificationPrefs] = useState<any>({
-    email_notifications: true,
-    marketing_emails: true,
-    browser_notifications: true,
-    sms_alerts: false
+  const [alertPrefs, setAlertPrefs] = useState<any>({
+    push_enabled: true,
+    job_matches_enabled: true,
+    application_updates_enabled: true,
+    interview_reminders_enabled: true,
+    email_digest_enabled: true,
+    marketing_emails_enabled: false,
+    min_match_score: 75,
+    frequency: "daily",
+    target_roles: [],
+    target_keywords: [],
+    preferred_locations: [],
+    remote_only: false,
+    quiet_hours_start: "22:00",
+    quiet_hours_end: "08:00",
+    timezone: "UTC",
   });
+  const [activePushDevices, setActivePushDevices] = useState(0);
 
   useEffect(() => {
-    if (user?.user_metadata?.notifications) {
-      setNotificationPrefs(user.user_metadata.notifications);
+    if (user) {
+      fetch("/api/notifications/preferences")
+        .then((r) => r.json())
+        .then((data) => {
+          if (data?.success && data.preferences) {
+            setAlertPrefs(data.preferences);
+            setActivePushDevices(data.activeDevicesCount || 0);
+          }
+        })
+        .catch(() => {});
     }
   }, [user]);
 
   const handleSaveNotifications = async () => {
     setIsSaving(true);
-    const supabase = createClient();
-    const { error } = await supabase.auth.updateUser({
-      data: { notifications: notificationPrefs }
-    });
-    if (error) {
-      toast.error(error.message);
-    } else {
-      toast.success("Notification settings saved!");
+    try {
+      const prefRes = await fetch("/api/notifications/preferences", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(alertPrefs),
+      });
+
+      if (!prefRes.ok) {
+        const errData = await prefRes.json().catch(() => ({}));
+        toast.error(errData?.error || "Failed to sync notification preferences.");
+      } else {
+        const savedData = await prefRes.json().catch(() => ({}));
+        if (savedData?.preferences) {
+          setAlertPrefs(savedData.preferences);
+        }
+        toast.success("Notification preferences saved & synced with Mobile!");
+      }
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to save notification preferences.");
+    } finally {
+      setIsSaving(false);
     }
-    setIsSaving(false);
   };
 
   const handleManageBilling = async () => {
@@ -488,80 +547,12 @@ export default function SettingsPage() {
                   initial={{ opacity: 0, x: 20 }}
                   animate={{ opacity: 1, x: 0 }}
                   exit={{ opacity: 0, x: -20 }}
-                  className="space-y-8"
                 >
-                  <div className="p-10 rounded-[3rem] bg-white border border-slate-200/60 shadow-2xl shadow-slate-200/50">
-                    <div className="flex items-center gap-4 mb-10">
-                      <div className="w-12 h-12 rounded-2xl bg-rose-50 border border-rose-100 flex items-center justify-center shadow-sm">
-                        <Lock className="w-6 h-6 text-rose-500" />
-                      </div>
-                      <div>
-                        <h3 className="text-xl font-black text-slate-900 tracking-tight">Security & Privacy</h3>
-                        <p className="text-sm font-medium text-slate-500">Secure your account and manage your data.</p>
-                      </div>
-                    </div>
-
-                    <div className="space-y-6">
-                      <div 
-                        onClick={handleChangePassword}
-                        className="flex items-center justify-between p-6 rounded-[24px] bg-slate-50 hover:bg-white hover:shadow-xl hover:shadow-slate-200 border border-transparent hover:border-slate-200 transition-all cursor-pointer group"
-                      >
-                        <div className="flex items-center gap-4">
-                          <div className="w-10 h-10 rounded-xl bg-white border border-slate-200 flex items-center justify-center text-slate-400 group-hover:text-blue-600 group-hover:border-blue-200 transition-all">
-                            <Shield className="w-5 h-5" />
-                          </div>
-                          <div>
-                            <p className="text-sm font-black text-slate-900">Change Password</p>
-                            <p className="text-[11px] font-bold text-slate-400 uppercase tracking-widest mt-0.5">Send reset email to {user?.email}</p>
-                          </div>
-                        </div>
-                        <ChevronRight className="w-5 h-5 text-slate-300 group-hover:text-blue-600 transition-all" />
-                      </div>
-
-                      <div className="flex items-center justify-between p-6 rounded-[24px] bg-slate-50 hover:bg-white hover:shadow-xl hover:shadow-slate-200 border border-transparent hover:border-slate-200 transition-all cursor-pointer group">
-                        <div className="flex items-center gap-4">
-                          <div className="w-10 h-10 rounded-xl bg-white border border-slate-200 flex items-center justify-center text-slate-400 group-hover:text-blue-600 group-hover:border-blue-200 transition-all">
-                            <Smartphone className="w-5 h-5" />
-                          </div>
-                          <div>
-                            <p className="text-sm font-black text-slate-900">Two-Factor Authentication</p>
-                            <p className="text-[11px] font-bold text-slate-400 uppercase tracking-widest mt-0.5">
-                              {user?.user_metadata?.two_factor_enabled ? 'Enabled' : 'Disabled'}
-                            </p>
-                          </div>
-                        </div>
-                        <label className="relative inline-flex items-center cursor-pointer">
-                          <input 
-                            type="checkbox" 
-                            className="sr-only peer" 
-                            checked={user?.user_metadata?.two_factor_enabled || false}
-                            onChange={async (e) => {
-                              const supabase = createClient();
-                              const { error } = await supabase.auth.updateUser({
-                                data: { two_factor_enabled: e.target.checked }
-                              });
-                              if (error) {
-                                toast.error(error.message);
-                              } else {
-                                setUser({ ...user, user_metadata: { ...user.user_metadata, two_factor_enabled: e.target.checked } });
-                                toast.success(`2FA ${e.target.checked ? 'Enabled' : 'Disabled'} successfully!`);
-                              }
-                            }}
-                          />
-                          <div className="w-11 h-6 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-blue-600"></div>
-                        </label>
-                      </div>
-
-                      <div className="pt-10">
-                        <button 
-                          onClick={handleDeactivateAccount}
-                          className="flex items-center gap-3 px-8 py-4 text-rose-500 font-black text-xs uppercase tracking-[0.2em] hover:bg-rose-50 rounded-2xl transition-all"
-                        >
-                          <LogOut className="w-4 h-4" /> Deactivate Account
-                        </button>
-                      </div>
-                    </div>
-                  </div>
+                  <AccountSecurityPanel
+                    user={user}
+                    onFallbackEmailReset={handleChangePassword}
+                    isSendingReset={isSendingReset}
+                  />
                 </motion.div>
               )}
 
@@ -584,31 +575,90 @@ export default function SettingsPage() {
                       </div>
                     </div>
 
+                    <Link
+                      href="/dashboard/notifications?tab=settings"
+                      className="mb-6 p-5 rounded-3xl bg-indigo-50 hover:bg-indigo-100/80 border border-indigo-200 flex items-center justify-between gap-4 transition-colors"
+                    >
+                      <div className="flex items-center gap-3.5">
+                        <div className="w-10 h-10 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0">
+                          <Sparkles className="w-5 h-5" />
+                        </div>
+                        <div>
+                          <p className="text-sm font-black text-indigo-950">
+                            Personalised Job Match Alert Settings
+                          </p>
+                          <p className="text-xs font-semibold text-indigo-700 mt-0.5">
+                            Min match {alertPrefs.min_match_score || 75}%+ • {alertPrefs.frequency || "daily"} •{" "}
+                            {activePushDevices > 0
+                              ? `${activePushDevices} mobile device(s) connected`
+                              : "Configure target roles, quiet hours & test push"}
+                          </p>
+                        </div>
+                      </div>
+                      <ChevronRight className="w-5 h-5 text-indigo-600 shrink-0" />
+                    </Link>
+
                     <div className="space-y-4">
                       {[
-                        { title: 'Email Notifications', desc: 'Receive daily job alerts and application updates.', key: 'email_notifications' },
-                        { title: 'Marketing Emails', desc: 'Stay updated with new features and career tips.', key: 'marketing_emails' },
-                        { title: 'Browser Notifications', desc: 'Get real-time alerts when recruiters view your profile.', key: 'browser_notifications' },
-                        { title: 'SMS Alerts', desc: 'Instant text alerts for high-priority job matches.', key: 'sms_alerts', pro: true }
+                        {
+                          title: "Master Push Notifications",
+                          desc: "Enable native push alerts on your iOS and Android JobVanta apps.",
+                          checked: Boolean(alertPrefs.push_enabled),
+                          onChange: (v: boolean) => setAlertPrefs({ ...alertPrefs, push_enabled: v }),
+                        },
+                        {
+                          title: "Personalised Job Match Alerts",
+                          desc: `Get notified for verified roles scoring ${alertPrefs.min_match_score || 75}%+ against your resume.`,
+                          checked: Boolean(alertPrefs.job_matches_enabled),
+                          disabled: !alertPrefs.push_enabled,
+                          onChange: (v: boolean) => setAlertPrefs({ ...alertPrefs, job_matches_enabled: v }),
+                        },
+                        {
+                          title: "Application Status Updates (Email & Push)",
+                          desc: "Real-time email & push alerts when automated applications start, complete, need input, or fail.",
+                          checked: Boolean(alertPrefs.application_updates_enabled),
+                          onChange: (v: boolean) => setAlertPrefs({ ...alertPrefs, application_updates_enabled: v }),
+                        },
+                        {
+                          title: "Interview Prep Reminders",
+                          desc: "Timely reminders to review STAR answers and voice mock interviews.",
+                          checked: Boolean(alertPrefs.interview_reminders_enabled),
+                          disabled: !alertPrefs.push_enabled,
+                          onChange: (v: boolean) => setAlertPrefs({ ...alertPrefs, interview_reminders_enabled: v }),
+                        },
+                        {
+                          title: "Email Job Match & Interview Digests",
+                          desc: "Receive curated job match digests and upcoming interview reminders via email.",
+                          checked: Boolean(alertPrefs.email_digest_enabled),
+                          onChange: (v: boolean) =>
+                            setAlertPrefs({ ...alertPrefs, email_digest_enabled: v }),
+                        },
+                        {
+                          title: "Product Updates & Career Tips",
+                          desc: "Stay updated with new JobVanta features and career playbooks.",
+                          checked: Boolean(alertPrefs.marketing_emails_enabled),
+                          onChange: (v: boolean) =>
+                            setAlertPrefs({ ...alertPrefs, marketing_emails_enabled: v }),
+                        },
                       ].map((item) => (
-                        <div key={item.key} className="flex items-center justify-between p-6 rounded-[24px] bg-slate-50 border border-transparent transition-all">
+                        <div
+                          key={item.title}
+                          className={`flex items-center justify-between p-6 rounded-[24px] bg-slate-50 border border-transparent transition-all ${
+                            item.disabled ? "opacity-50" : ""
+                          }`}
+                        >
                           <div className="flex-1">
-                            <div className="flex items-center gap-3 mb-1">
-                              <p className="text-sm font-black text-slate-900">{item.title}</p>
-                              {item.pro && (
-                                <span className="px-2 py-0.5 rounded-full bg-blue-600 text-[8px] font-black text-white uppercase tracking-widest">Pro</span>
-                              )}
-                            </div>
+                            <p className="text-sm font-black text-slate-900 mb-1">{item.title}</p>
                             <p className="text-xs font-bold text-slate-400 leading-relaxed">{item.desc}</p>
                           </div>
                           <div className="ml-6">
                             <label className="relative inline-flex items-center cursor-pointer">
-                              <input 
-                                type="checkbox" 
-                                className="sr-only peer" 
-                                checked={notificationPrefs[item.key]} 
-                                onChange={(e) => setNotificationPrefs({ ...notificationPrefs, [item.key]: e.target.checked })}
-                                disabled={item.pro && subStatus === 'none'}
+                              <input
+                                type="checkbox"
+                                className="sr-only peer"
+                                checked={item.checked}
+                                disabled={item.disabled}
+                                onChange={(e) => item.onChange(e.target.checked)}
                               />
                               <div className="w-11 h-6 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-blue-600"></div>
                             </label>

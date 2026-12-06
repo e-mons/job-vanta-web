@@ -6,24 +6,24 @@ import { ArrowUpRight, Plus, Minus } from 'lucide-react';
 
 const faqs = [
   {
-    question: "What is JobVanta exactly?",
-    answer: "JobVanta is an AI-powered career platform designed to help you build professional, ATS-optimized resumes and find job matches that perfectly align with your skills and experience."
+    question: "What is JobVanta?",
+    answer: "JobVanta is an AI-powered career platform that helps you build ATS-optimized resumes, match with verified job openings, submit 1-tap automated applications, and prepare for interviews with our Prepare Me workspace and Voice Mock Studio."
   },
   {
-    question: "Is the AI resume builder free to use?",
-    answer: "We offer a selection of professional templates for free. Our premium 'AI Enhancement' features, which provide real-time optimization and professional content suggestions, are available with a Pro subscription."
+    question: "What is included in the Starter (Free) plan?",
+    answer: "Starter is free forever with zero credit card required. It includes 1 master resume across our free templates, 3 lifetime trial 1-tap AI Auto-Applies, unlimited verified job searches, AI compatibility scores, and 1 Prepare Me interview session."
   },
   {
-    question: "How does the AI job matching work?",
-    answer: "Our advanced algorithms analyze your resume content against thousands of live job descriptions, calculating a 'Match Score' to prioritize the roles where you have the highest chance of success."
+    question: "How does AI Job Matching & 1-Tap Auto-Apply work?",
+    answer: "JobVanta scores your resume against live job descriptions so you focus on roles with strong skill alignment. When you're ready, our AI browser agent fills and submits supported employer applications while pausing to ask for any missing required fields."
   },
   {
-    question: "Can I download my resume in PDF format?",
-    answer: "Yes, all resumes created on JobVanta can be exported as high-quality, ATS-friendly PDFs that are ready to be uploaded to any job application portal."
+    question: "Can I export my resume in PDF and DOCX formats?",
+    answer: "Yes! All resumes created on JobVanta can be exported as clean, ATS-parseable PDF and Word (DOCX) files ready for any employer portal."
   },
   {
-    question: "Does the platform support multiple languages?",
-    answer: "Currently, JobVanta is optimized for English-language resumes and job markets. We are actively working on expanding support for international markets and additional languages."
+    question: "How does Prepare Me interview coaching work?",
+    answer: "Prepare Me pairs the exact job description with your real resume facts (Truth Lock) to generate likely interview questions, Question Risk Radar priorities, a 5-Minute Pre-Interview Refresh, and live Voice/Text Mock Interview practice."
   }
 ];
 
@@ -51,7 +51,7 @@ export default function FAQ() {
             transition={{ delay: 0.1 }}
             className="text-4xl md:text-5xl font-black tracking-tight text-slate-900"
           >
-            Frequently Asked Question
+            Frequently Asked Questions
           </motion.h2>
         </div>
 

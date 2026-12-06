@@ -21,7 +21,12 @@ import {
   UserCheck
 } from "lucide-react";
 import { createClient } from "@/utils/supabase/client";
+import { toast } from "sonner";
 import type { SupportTicket, SupportMessage } from "@shared/types";
+import {
+  normalizeAttachmentMime,
+  SUPPORT_ATTACHMENT_MAX_BYTES,
+} from "@/utils/supportHelpers";
 
 export default function CandidateSupportPage() {
   const [user, setUser] = useState<any>(null);
@@ -157,7 +162,7 @@ export default function CandidateSupportPage() {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages]);
 
-  // Realtime subscription for incoming messages
+  // Realtime subscription for incoming messages & live ticket status/assignment updates
   useEffect(() => {
     if (!selectedTicketId) return;
 
@@ -186,6 +191,26 @@ export default function CandidateSupportPage() {
           }
         }
       )
+      .on(
+        "postgres_changes",
+        {
+          event: "UPDATE",
+          schema: "public",
+          table: "support_tickets",
+          filter: `id=eq.${selectedTicketId}`,
+        },
+        (payload: any) => {
+          const updated = payload.new as Partial<SupportTicket>;
+          setSelectedTicket((prev) => (prev ? { ...prev, ...updated } : prev));
+          setTickets((prev) =>
+            prev.map((t) => (t.id === selectedTicketId ? { ...t, ...updated } : t))
+          );
+          if (updated.user_satisfaction_rating !== undefined && updated.user_satisfaction_rating !== null) {
+            setRatingSuccess(true);
+            setRatingValue(updated.user_satisfaction_rating);
+          }
+        }
+      )
       .subscribe();
 
     return () => {
@@ -211,18 +236,28 @@ export default function CandidateSupportPage() {
       });
 
       const data = await res.json();
-      if (data.success && data.message) {
-        playChime("sent");
-        setMessages((prev) => [...prev, data.message]);
-        setReplyText("");
-        // If ticket was resolved, sending a message can re-open it
-        if (selectedTicket && selectedTicket.status === "resolved") {
-          setSelectedTicket((prev) => prev ? { ...prev, status: "in_progress" } : null);
-        }
-        fetchTickets();
+      if (!res.ok || !data.success || !data.message) {
+        toast.error(data.error || "Failed to send message");
+        return;
       }
-    } catch (err) {
+
+      playChime("sent");
+      setMessages((prev) => {
+        if (prev.some((m) => m.id === data.message.id)) return prev;
+        return [...prev, data.message];
+      });
+      setReplyText("");
+      // If ticket was resolved or waiting_user, sending a message reopens it in DB + UI
+      if (
+        selectedTicket &&
+        (selectedTicket.status === "resolved" || selectedTicket.status === "waiting_user")
+      ) {
+        setSelectedTicket((prev) => (prev ? { ...prev, status: "in_progress" } : null));
+      }
+      fetchTickets();
+    } catch (err: any) {
       console.error("Failed to send reply:", err);
+      toast.error(err?.message || "Failed to send reply. Please try again.");
     } finally {
       setSendingReply(false);
     }
@@ -233,6 +268,19 @@ export default function CandidateSupportPage() {
     const file = e.target.files?.[0];
     if (!file || !selectedTicketId || !user) return;
 
+    if (file.size > SUPPORT_ATTACHMENT_MAX_BYTES) {
+      toast.error("File is too large. Maximum attachment size is 10 MB.");
+      if (fileInputRef.current) fileInputRef.current.value = "";
+      return;
+    }
+
+    const normalizedMime = normalizeAttachmentMime(file.type, file.name);
+    if (!normalizedMime) {
+      toast.error("Unsupported file type. Allowed: JPG, PNG, WebP, GIF, PDF, TXT, DOC, DOCX.");
+      if (fileInputRef.current) fileInputRef.current.value = "";
+      return;
+    }
+
     setUploadingAttachment(true);
     try {
       const supabase = createClient();
@@ -240,7 +288,7 @@ export default function CandidateSupportPage() {
       const filePath = `${user.id}/${Date.now()}-${cleanFileName}`;
       const { error: uploadError } = await supabase.storage
         .from("support_attachments")
-        .upload(filePath, file);
+        .upload(filePath, file, { contentType: normalizedMime });
 
       if (uploadError) throw uploadError;
 
@@ -257,17 +305,25 @@ export default function CandidateSupportPage() {
         body: JSON.stringify({
           ticketId: selectedTicketId,
           content: `Attached file: ${file.name}`,
-          attachments: [{ name: file.name, url: fileUrl, size: file.size, type: file.type }],
+          attachments: [
+            { name: file.name, url: fileUrl, size: file.size, type: normalizedMime },
+          ],
         }),
       });
 
       const data = await res.json();
-      if (data.success && data.message) {
-        playChime("sent");
-        setMessages((prev) => [...prev, data.message]);
+      if (!res.ok || !data.success || !data.message) {
+        throw new Error(data.error || "Failed to attach file");
       }
-    } catch (err) {
-      console.error("Failed to upload screenshot:", err);
+
+      playChime("sent");
+      setMessages((prev) => {
+        if (prev.some((m) => m.id === data.message.id)) return prev;
+        return [...prev, data.message];
+      });
+    } catch (err: any) {
+      console.error("Failed to upload attachment:", err);
+      toast.error(err?.message || "Failed to upload attachment. Please try again.");
     } finally {
       setUploadingAttachment(false);
       if (fileInputRef.current) fileInputRef.current.value = "";
@@ -331,12 +387,19 @@ export default function CandidateSupportPage() {
       });
 
       const data = await res.json();
-      if (data.success) {
-        setRatingSuccess(true);
-        fetchTickets();
+      if (!res.ok || !data.success) {
+        toast.error(data.error || "Failed to submit rating");
+        return;
       }
-    } catch (err) {
+      setRatingSuccess(true);
+      setSelectedTicket((prev) =>
+        prev ? { ...prev, status: "closed", user_satisfaction_rating: ratingValue } : prev
+      );
+      toast.success("Thank you for your feedback!");
+      fetchTickets();
+    } catch (err: any) {
       console.error("Failed to submit rating:", err);
+      toast.error(err?.message || "Failed to submit rating.");
     } finally {
       setSubmittingRating(false);
     }
@@ -365,7 +428,7 @@ export default function CandidateSupportPage() {
   const ratedTickets = tickets.filter((t) => t.user_satisfaction_rating !== null && t.user_satisfaction_rating !== undefined);
   const avgRating = ratedTickets.length > 0 
     ? (ratedTickets.reduce((acc, t) => acc + (t.user_satisfaction_rating || 0), 0) / ratedTickets.length).toFixed(1)
-    : "5.0";
+    : null;
 
   return (
     <DashboardLayout>
@@ -436,7 +499,9 @@ export default function CandidateSupportPage() {
             </div>
             <div>
               <p className="text-xs font-bold text-slate-400 uppercase tracking-wider">Satisfaction</p>
-              <p className="text-sm font-black text-slate-900">{avgRating} / 5.0 Star</p>
+              <p className="text-sm font-black text-slate-900">
+                {avgRating ? `${avgRating} / 5.0 Star` : "No ratings yet"}
+              </p>
             </div>
           </div>
         </div>
@@ -584,11 +649,17 @@ export default function CandidateSupportPage() {
                         {selectedTicket.ticket_number}
                       </span>
                       <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                        selectedTicket.status === "resolved"
+                        selectedTicket.status === "closed"
+                          ? "bg-slate-200 text-slate-700"
+                          : selectedTicket.status === "resolved"
                           ? "bg-blue-100 text-blue-700"
                           : "bg-emerald-100 text-emerald-700"
                       }`}>
-                        {selectedTicket.status === "resolved" ? "Issue Resolved" : "Active Conversation"}
+                        {selectedTicket.status === "closed"
+                          ? "Ticket Closed"
+                          : selectedTicket.status === "resolved"
+                          ? "Issue Resolved"
+                          : "Active Conversation"}
                       </span>
                     </div>
                     <h3 className="text-base font-black text-slate-900 leading-snug">
@@ -759,6 +830,22 @@ export default function CandidateSupportPage() {
                 )}
 
                 {/* Reply Composer */}
+                {selectedTicket.status === "closed" ? (
+                  <div className="p-4 border-t border-slate-200 bg-slate-50 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="flex items-center gap-2 text-slate-600 text-xs font-semibold">
+                      <CheckCircle2 className="w-4 h-4 text-slate-400 shrink-0" />
+                      <span>This ticket is closed. Need more help? Start a new support request.</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setIsModalOpen(true)}
+                      className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs shadow-sm cursor-pointer shrink-0 flex items-center gap-1.5 self-start sm:self-auto"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Start New Request</span>
+                    </button>
+                  </div>
+                ) : (
                 <form
                   onSubmit={handleSendMessage}
                   className="p-4 border-t border-slate-200 bg-white flex items-center gap-2"
@@ -768,7 +855,7 @@ export default function CandidateSupportPage() {
                     ref={fileInputRef}
                     onChange={handleFileUpload}
                     className="hidden"
-                    accept="image/*,.pdf"
+                    accept="image/jpeg,image/png,image/webp,image/gif,.pdf,.txt,.doc,.docx"
                   />
                   <button
                     type="button"
@@ -811,6 +898,7 @@ export default function CandidateSupportPage() {
                     )}
                   </button>
                 </form>
+                )}
               </>
             ) : (
               <div className="flex-1 flex flex-col items-center justify-center p-12 text-center">

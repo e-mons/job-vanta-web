@@ -1,4 +1,6 @@
 import { createAdminClient } from "@/utils/supabase/admin";
+import { estimateGeminiCostUsd } from "@/utils/aiTelemetryHelpers";
+import { getQASettings } from "./qaSettingsService";
 import type { 
   QAGenerationLog, 
   QAGenerationFeature, 
@@ -27,23 +29,10 @@ export interface RecordTelemetryParams {
 }
 
 /**
- * Calculates estimated cost for Gemini models in USD.
+ * Calculates estimated cost for Gemini models in USD using shared per-model pricing tiers.
  */
 export function estimateGeminiCost(model: string, promptTokens: number, completionTokens: number): number {
-  let inputRatePerMillion = 0.10; // default flash
-  let outputRatePerMillion = 0.40;
-
-  if (model.includes("pro")) {
-    inputRatePerMillion = 1.25;
-    outputRatePerMillion = 5.00;
-  } else if (model.includes("1.5-flash")) {
-    inputRatePerMillion = 0.075;
-    outputRatePerMillion = 0.30;
-  }
-
-  const cost = (promptTokens / 1_000_000) * inputRatePerMillion + 
-               (completionTokens / 1_000_000) * outputRatePerMillion;
-  return Number(cost.toFixed(6));
+  return estimateGeminiCostUsd(model, promptTokens, completionTokens);
 }
 
 /**
@@ -54,7 +43,7 @@ export function estimateGeminiCost(model: string, promptTokens: number, completi
 export async function recordGenerationTelemetry(params: RecordTelemetryParams): Promise<QAGenerationLog | null> {
   try {
     const adminClient = createAdminClient();
-    const model = params.modelName || "gemini-3.8-flash";
+    const model = params.modelName || "gemini-2.5-flash";
     const promptTokens = params.promptTokens || 0;
     const completionTokens = params.completionTokens || 0;
     const estimatedCost = estimateGeminiCost(model, promptTokens, completionTokens);
@@ -106,19 +95,22 @@ export async function recordGenerationTelemetry(params: RecordTelemetryParams): 
 export async function getSystemHealthOverview(timeRange: "today" | "7d" | "30d" = "today"): Promise<QASystemHealthOverview> {
   const adminClient = createAdminClient();
   const now = new Date();
-  
-  let since = new Date(now.getFullYear(), now.getMonth(), now.getDate()).toISOString(); // today midnight
+
+  let since = new Date(
+    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())
+  ).toISOString(); // UTC midnight
   if (timeRange === "7d") {
     since = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000).toISOString();
   } else if (timeRange === "30d") {
     since = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000).toISOString();
   }
 
-  // 1. Fetch generation logs stats for the period
+  // 1. Fetch generation logs stats for the period (most recent first for provider health)
   const { data: logs } = await adminClient
     .from("qa_generation_logs")
     .select("status, feature, latency_ms, estimated_cost_usd, platform, error_category, created_at")
-    .gte("created_at", since);
+    .gte("created_at", since)
+    .order("created_at", { ascending: false });
 
   const allLogs = logs || [];
   const prepLogs = allLogs.filter((l: any) => l.feature === "prepare" || l.feature === "regenerate");
@@ -156,7 +148,7 @@ export async function getSystemHealthOverview(timeRange: "today" | "7d" | "30d" 
     .neq("status", "resolved")
     .order("created_at", { ascending: false })
     .limit(1)
-    .single();
+    .maybeSingle();
 
   const activeIncident = (activeIncidentData as QAIncident) || null;
 
@@ -180,13 +172,20 @@ export async function getSystemHealthOverview(timeRange: "today" | "7d" | "30d" 
     systemStatus = "degraded";
   }
 
-  // 6. Check temporary audio storage cleanup health
-  const { count: audioCount } = await adminClient
+  // 6. Check temporary audio storage cleanup health (only count expired recordings past retention)
+  const settings = await getQASettings();
+  const retentionCutoffIso = new Date(
+    Date.now() - settings.audio_retention_hours * 60 * 60 * 1000
+  ).toISOString();
+
+  const { count: expiredAudioCount } = await adminClient
     .from("qa_practice_attempts")
     .select("id", { count: "exact", head: true })
-    .not("audio_storage_path", "is", null);
+    .not("audio_storage_path", "is", null)
+    .lt("created_at", retentionCutoffIso);
 
-  const cleanupStatus: "healthy" | "backlog_detected" = (audioCount || 0) > 50 ? "backlog_detected" : "healthy";
+  const cleanupStatus: "healthy" | "backlog_detected" =
+    (expiredAudioCount || 0) > 25 ? "backlog_detected" : "healthy";
 
   return {
     systemStatus,
@@ -200,7 +199,7 @@ export async function getSystemHealthOverview(timeRange: "today" | "7d" | "30d" 
     clarificationsRequested: clarificationCount || 0,
     unresolvedConflicts: conflictCount || 0,
     temporaryAudioCleanupStatus: cleanupStatus,
-    orphanedAudioCount: audioCount || 0,
+    orphanedAudioCount: expiredAudioCount || 0,
     providerStatus,
     activeIncident,
     estimatedDailyCostUsd: Number(totalCost.toFixed(4)),

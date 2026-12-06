@@ -18,7 +18,8 @@ import type {
 export async function getStageJourneySummary(
   applicationId: string,
   authenticatedUserId: string,
-  supabaseClient?: any
+  supabaseClient?: any,
+  requestedStageId?: string | null
 ): Promise<StageJourneySummary> {
   const supabase = supabaseClient || (await createClient());
 
@@ -45,9 +46,13 @@ export async function getStageJourneySummary(
 
   const allStages: QAStage[] = stagesData || [];
 
-  // 4. Resolve Active Stage
+  // 4. Resolve Active Stage (honor optional requestedStageId, then live is_active, then canonical stage)
   const canonicalStageType = mapApplicationStatusToStageType(context.status);
-  let activeStage = allStages.find(s => s.is_active) || allStages.find(s => s.stage_type === canonicalStageType) || allStages[0];
+  let activeStage =
+    (requestedStageId ? allStages.find((s) => s.id === requestedStageId) : undefined) ||
+    allStages.find((s) => s.is_active) ||
+    allStages.find((s) => s.stage_type === canonicalStageType) ||
+    allStages[0];
 
   if (!activeStage && allStages.length > 0) {
     activeStage = allStages[0];
@@ -211,6 +216,56 @@ export async function toggleQuestionReview(
 
   if (updateErr || !updated) {
     throw new Error(`Failed to update question review state: ${updateErr?.message}`);
+  }
+
+  // Recalculate & persist readiness_score on stage and workspace so CRM / Dashboard / Stage Journey stay in sync
+  try {
+    if (updated.stage_id && updated.workspace_id) {
+      const stageQuestionsQuery = supabase
+        .from("qa_questions")
+        .select("*, answer:qa_answers(*)")
+        .eq("stage_id", updated.stage_id);
+
+      const { data: stageQuestionsRaw } =
+        typeof stageQuestionsQuery?.order === "function"
+          ? await stageQuestionsQuery.order("order_index", { ascending: true })
+          : { data: null };
+
+      if (Array.isArray(stageQuestionsRaw) && stageQuestionsRaw.length > 0) {
+        const normalized = stageQuestionsRaw.map((q: any) => ({
+          ...q,
+          answer: Array.isArray(q.answer) ? q.answer[0] || null : q.answer || null,
+        }));
+
+        const readiness = calculateApplicationQAReadiness(
+          { id: updated.workspace_id } as any,
+          [],
+          normalized,
+          "application"
+        );
+
+        const nowIso = new Date().toISOString();
+        await Promise.allSettled([
+          supabase
+            .from("qa_preparation_stages")
+            .update({
+              readiness_score: readiness.readinessScore,
+              status: readiness.reviewedCount === readiness.totalQuestions ? "completed" : "in_progress",
+              updated_at: nowIso,
+            })
+            .eq("id", updated.stage_id),
+          supabase
+            .from("application_qa_workspaces")
+            .update({
+              readiness_score: readiness.readinessScore,
+              updated_at: nowIso,
+            })
+            .eq("id", updated.workspace_id),
+        ]);
+      }
+    }
+  } catch (syncErr) {
+    console.warn("[QA Journey] Non-fatal readiness sync error on toggleQuestionReview:", syncErr);
   }
 
   return updated;

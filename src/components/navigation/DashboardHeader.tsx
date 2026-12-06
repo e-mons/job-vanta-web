@@ -20,6 +20,7 @@ import { useJobStore } from "@/store/useJobStore";
 import { useResumeStore } from "@/store/useResumeStore";
 import { useNotificationStore } from "@/store/useNotificationStore";
 import { useSubscriptionStore } from "@/store/useSubscription";
+import { getPlanDisplayName } from "@/config/planCatalog";
 import { toast } from "sonner";
 
 export default function DashboardHeader() {
@@ -31,7 +32,9 @@ export default function DashboardHeader() {
   const resetJobs = useJobStore((s) => s.reset);
   const resetResumes = useResumeStore((s) => s.reset);
   const unreadCount = useNotificationStore((s) => s.unreadCount);
-  const subStatus = useSubscriptionStore((s) => s.status);
+  const getPlanTier = useSubscriptionStore((s) => s.getPlanTier);
+  const planTier = getPlanTier();
+  const planName = getPlanDisplayName(planTier);
 
   useEffect(() => {
     const supabase = createClient();
@@ -58,6 +61,8 @@ export default function DashboardHeader() {
       await supabase.auth.signOut();
       resetJobs();
       resetResumes();
+      useNotificationStore.getState().resetLocalOnly();
+      useSubscriptionStore.getState().reset();
       toast.success("Signed out successfully");
       window.location.href = "/";
     } catch (err) {
@@ -121,12 +126,12 @@ export default function DashboardHeader() {
                   
                   {/* Subscription Badge */}
                   <div className={`mt-4 inline-flex items-center gap-2 px-3 py-1 rounded-full text-[9px] font-black uppercase tracking-wider ${
-                    subStatus === 'active' || subStatus === 'trialing' 
-                    ? 'bg-blue-600 text-white shadow-glow-blue' 
+                    planTier !== 'free'
+                    ? 'bg-blue-600 text-white shadow-glow-blue'
                     : 'bg-slate-200 text-slate-500'
                   }`}>
-                    <Star className={`w-3 h-3 ${subStatus === 'active' || subStatus === 'trialing' ? 'fill-white' : ''}`} />
-                    {subStatus === 'active' || subStatus === 'trialing' ? 'Premium Member' : 'Free Plan'}
+                    <Star className={`w-3 h-3 ${planTier !== 'free' ? 'fill-white' : ''}`} />
+                    {planName} Plan
                   </div>
                 </div>
 

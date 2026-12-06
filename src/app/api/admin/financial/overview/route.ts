@@ -1,11 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireAdminPermission } from "@/services/admin/adminAuthService";
+import { requireAdminRole } from "@/services/admin/adminAuthService";
 import { AdminFinancialService } from "@/services/admin/adminFinancialService";
+import { ADMIN_SECTION_ROLES, getAdminHttpStatus } from "@/utils/adminRbac";
 
-export async function GET(req: NextRequest) {
+export async function GET(_req: NextRequest) {
   try {
-    // Requires admin session
-    await requireAdminPermission();
+    await requireAdminRole(ADMIN_SECTION_ROLES.overview);
 
     const overview = await AdminFinancialService.getExecutiveOverview();
 
@@ -17,7 +17,7 @@ export async function GET(req: NextRequest) {
     console.error("Admin financial overview error:", err);
     return NextResponse.json(
       { error: err.message || "Failed to load financial overview" },
-      { status: err.name === "AdminForbiddenError" ? 403 : 401 }
+      { status: getAdminHttpStatus(err) }
     );
   }
 }

@@ -2,20 +2,17 @@
 
 import { useState, useEffect } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { 
-  X, 
-  BookOpen, 
-  Sparkles, 
-  Star, 
-  CheckCircle2, 
-  AlertTriangle, 
-  Plus, 
-  Trash2, 
-  Edit3, 
-  Save, 
-  Check, 
+import { toast } from "sonner";
+import {
+  X,
+  BookOpen,
+  Star,
+  AlertTriangle,
+  Plus,
+  Trash2,
+  Edit3,
+  Save,
   ChevronRight,
-  ShieldCheck
 } from "lucide-react";
 import type { UserCareerStory } from "@shared/types/qa";
 
@@ -41,8 +38,8 @@ export default function QACareerStoryBankModal({
   const [action, setAction] = useState("");
   const [result, setResult] = useState("");
   const [rawDraft, setRawDraft] = useState("");
-  const [isAiStructuring, setIsAiStructuring] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const fetchStories = async () => {
     try {
@@ -78,48 +75,63 @@ export default function QACareerStoryBankModal({
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ title, situation, action, result }),
         });
-        if (res.ok) {
-          await fetchStories();
-          setEditingStoryId(null);
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(json.error || "Failed to update story");
         }
+        toast.success("Career story updated!");
+        await fetchStories();
+        setEditingStoryId(null);
       } else {
         const res = await fetch("/api/qa/stories", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            title,
-            situation,
-            action,
-            result,
+            title: title.trim() || undefined,
+            situation: situation.trim() || undefined,
+            action: action.trim() || undefined,
+            result: result.trim() || undefined,
             rawDraft: rawDraft.trim() || undefined,
           }),
         });
-        if (res.ok) {
-          await fetchStories();
-          setIsAdding(false);
-          setTitle("");
-          setSituation("");
-          setAction("");
-          setResult("");
-          setRawDraft("");
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(json.error || "Failed to save story");
         }
+        toast.success("Career story saved to your bank!");
+        await fetchStories();
+        setIsAdding(false);
+        setTitle("");
+        setSituation("");
+        setAction("");
+        setResult("");
+        setRawDraft("");
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error("Save story error:", err);
+      toast.error(err?.message || "Could not save career story.");
     } finally {
       setIsSaving(false);
     }
   };
 
   const handleDeleteStory = async (storyId: string) => {
-    if (!confirm("Are you sure you want to delete this Career Story?")) return;
+    if (confirmDeleteId !== storyId) {
+      setConfirmDeleteId(storyId);
+      return;
+    }
     try {
       const res = await fetch(`/api/qa/stories/${storyId}`, { method: "DELETE" });
-      if (res.ok) {
-        setStories((prev) => prev.filter((s) => s.id !== storyId));
+      if (!res.ok) {
+        const json = await res.json().catch(() => ({}));
+        throw new Error(json.error || "Failed to delete story");
       }
-    } catch (err) {
+      setStories((prev) => prev.filter((s) => s.id !== storyId));
+      setConfirmDeleteId(null);
+      toast.success("Career story deleted.");
+    } catch (err: any) {
       console.error("Delete story error:", err);
+      toast.error(err?.message || "Could not delete career story.");
     }
   };
 
@@ -130,13 +142,13 @@ export default function QACareerStoryBankModal({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ isFavorite: !story.is_favorite }),
       });
-      if (res.ok) {
-        setStories((prev) =>
-          prev.map((s) => (s.id === story.id ? { ...s, is_favorite: !s.is_favorite } : s))
-        );
-      }
+      if (!res.ok) throw new Error("Failed to update favorite");
+      setStories((prev) =>
+        prev.map((s) => (s.id === story.id ? { ...s, is_favorite: !s.is_favorite } : s))
+      );
     } catch (err) {
       console.error("Toggle favorite error:", err);
+      toast.error("Could not update favorite status.");
     }
   };
 
@@ -320,6 +332,17 @@ export default function QACareerStoryBankModal({
                               ✓ Supported
                             </span>
                           )}
+                          {(story.truth_status === "conflict" || story.truth_status === "needs_clarification") && (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-rose-50 text-rose-700 border border-rose-200">
+                              <AlertTriangle className="w-3 h-3" />
+                              Review Claims
+                            </span>
+                          )}
+                          {(story.times_used || 0) > 0 && (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-600">
+                              Used {story.times_used}×
+                            </span>
+                          )}
                         </div>
 
                         {/* Competency Badges */}
@@ -366,10 +389,15 @@ export default function QACareerStoryBankModal({
                         <button
                           type="button"
                           onClick={() => handleDeleteStory(story.id)}
-                          className="w-8 h-8 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 flex items-center justify-center transition-colors"
-                          title="Delete Story"
+                          className={`px-2 h-8 rounded-lg flex items-center justify-center gap-1 text-[11px] font-bold transition-colors cursor-pointer ${
+                            confirmDeleteId === story.id
+                              ? "bg-rose-600 text-white"
+                              : "w-8 text-slate-400 hover:text-rose-600 hover:bg-rose-50"
+                          }`}
+                          title={confirmDeleteId === story.id ? "Click again to confirm delete" : "Delete Story"}
                         >
-                          <Trash2 className="w-4 h-4" />
+                          <Trash2 className="w-3.5 h-3.5" />
+                          {confirmDeleteId === story.id && <span>Confirm</span>}
                         </button>
                       </div>
                     </div>

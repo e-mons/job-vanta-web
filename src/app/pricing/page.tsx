@@ -13,11 +13,9 @@ import {
   ChevronDown, 
   ArrowRight, 
   CheckCircle2, 
-  Lock, 
   Flame, 
-  Clock, 
-  ShieldCheck, 
-  HeartHandshake
+  Tag,
+  X
 } from 'lucide-react';
 import Link from 'next/link';
 import Navbar from '@/components/landing/Navbar';
@@ -27,13 +25,59 @@ import { useSubscriptionStore } from '@/store/useSubscription';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 import { PLANS } from '@/config/plans';
+import {
+  DEFAULT_SYSTEM_QUOTAS,
+  PLAN_DISPLAY_NAMES,
+  PLAN_PRICING_MONTHLY_USD,
+  PLAN_PRODUCT_IDS,
+} from '@/config/planCatalog';
+import {
+  buildPlanSignupHref,
+  resolvePostAuthCheckoutPlan,
+} from '@/utils/marketingHelpers';
 
 export default function PricingPage() {
   const router = useRouter();
-  const { createCheckoutSession, isLoading, error: subError, getPlanTier } = useSubscriptionStore();
+  const {
+    createCheckoutSession,
+    validatePromoCode,
+    fetchSubscription,
+    isLoading,
+    error: subError,
+    getPlanTier,
+  } = useSubscriptionStore();
   const currentTier = getPlanTier();
 
   const [activeFaq, setActiveFaq] = useState<number | null>(null);
+  const [resumeCheckoutPlan, setResumeCheckoutPlan] = useState<'pro' | 'unlimited' | null>(null);
+  const [isSignedIn, setIsSignedIn] = useState(false);
+
+  // Promo code state
+  const [promoInput, setPromoInput] = useState('');
+  const [validatingPromo, setValidatingPromo] = useState(false);
+  const [appliedPromo, setAppliedPromo] = useState<{
+    code: string;
+    discountLabel: string;
+  } | null>(null);
+  const [promoError, setPromoError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const supabase = createClient();
+    supabase.auth.getUser().then(({ data: { user } }) => {
+      if (user) {
+        setIsSignedIn(true);
+        fetchSubscription();
+      }
+    });
+
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      const requested = resolvePostAuthCheckoutPlan(params.get('checkout') || params.get('plan'));
+      if (requested) {
+        setResumeCheckoutPlan(requested);
+      }
+    }
+  }, [fetchSubscription]);
 
   useEffect(() => {
     if (subError) {
@@ -41,9 +85,37 @@ export default function PricingPage() {
     }
   }, [subError]);
 
+  const handleApplyPromo = async () => {
+    const cleaned = promoInput.trim().toUpperCase();
+    if (!cleaned) return;
+    setPromoError(null);
+    setValidatingPromo(true);
+    try {
+      const targetProductId =
+        resumeCheckoutPlan === 'unlimited'
+          ? PLAN_PRODUCT_IDS.unlimited.live
+          : PLAN_PRODUCT_IDS.pro.live;
+      const result = await validatePromoCode(cleaned, targetProductId);
+      if (!result.valid || !result.code) {
+        setAppliedPromo(null);
+        setPromoError(result.error || 'Promo code is invalid or expired.');
+        return;
+      }
+      setAppliedPromo({
+        code: result.code,
+        discountLabel: result.discountLabel || 'Discount applied',
+      });
+      toast.success(`Promo code ${result.code} applied!`);
+    } catch (err: any) {
+      setPromoError(err?.message || 'Unable to validate promo code right now.');
+    } finally {
+      setValidatingPromo(false);
+    }
+  };
+
   const handlePlanClick = async (plan: typeof PLANS[0]) => {
     if (!plan.priceId) {
-      router.push(plan.href);
+      router.push(isSignedIn ? '/dashboard' : plan.href);
       return;
     }
 
@@ -51,7 +123,7 @@ export default function PricingPage() {
     const { data: { user } } = await supabase.auth.getUser();
 
     if (!user) {
-      router.push(`${plan.href}&redirect=/pricing`);
+      router.push(buildPlanSignupHref(plan.id));
       return;
     }
 
@@ -59,7 +131,11 @@ export default function PricingPage() {
       ? new URLSearchParams(window.location.search).get('redirect')
       : null;
 
-    await createCheckoutSession(plan.priceId, redirectFromUrl || undefined);
+    await createCheckoutSession(
+      plan.priceId,
+      redirectFromUrl || undefined,
+      appliedPromo?.code
+    );
   };
 
   const getIcon = (name: string) => {
@@ -73,12 +149,12 @@ export default function PricingPage() {
 
   const faqs = [
     {
-      q: "How do the 3 Free Auto-Applies work?",
-      a: "When you sign up, you instantly get 3 automated job applications completely free without entering a credit card. Pick any job opportunity, choose your resume, and our AI browser agent will fill the application for you so you can experience the magic hands-free."
+      q: `How do the ${DEFAULT_SYSTEM_QUOTAS.free_daily_ai_applies} Free Auto-Applies work?`,
+      a: `When you sign up, you instantly get ${DEFAULT_SYSTEM_QUOTAS.free_daily_ai_applies} lifetime trial automated job applications completely free without entering a credit card. Pick any job opportunity, choose your resume, and our AI browser agent will fill the application for you so you can experience hands-free applying.`
     },
     {
       q: "Why are there daily limits instead of unlimited applies all in one minute?",
-      a: "Our daily limits (15/day for Pro and 50/day for Accelerator) are carefully designed to protect you from being flagged or spam-filtered by employer applicant tracking systems (ATS like Greenhouse, Lever, and Workday). Pacing submissions naturally gives you up to 1,500 high-converting applications every month while guaranteeing maximum interview callback rates."
+      a: `Our daily limits (${DEFAULT_SYSTEM_QUOTAS.pro_daily_ai_applies}/day for Pro and ${DEFAULT_SYSTEM_QUOTAS.unlimited_daily_ai_applies}/day for Accelerator) are carefully designed to protect you from being flagged or spam-filtered by employer applicant tracking systems (ATS like Greenhouse, Lever, and Workday). Pacing submissions naturally gives you up to ${(DEFAULT_SYSTEM_QUOTAS.unlimited_daily_ai_applies * 30).toLocaleString()} high-converting applications every month while maximizing interview callback rates.`
     },
     {
       q: "What is 'Prepare Me' Job-Specific Interview Coaching?",
@@ -141,6 +217,79 @@ export default function PricingPage() {
                 <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
                 <span>High-converting ATS pacing</span>
               </div>
+            </div>
+
+            {/* Post-Signup Checkout Resume Banner */}
+            {isSignedIn && resumeCheckoutPlan && currentTier !== resumeCheckoutPlan && (
+              <div className="mt-8 max-w-xl mx-auto p-4 rounded-2xl bg-blue-50 border border-blue-200 flex flex-col sm:flex-row items-center justify-between gap-3 text-left shadow-sm">
+                <div>
+                  <p className="text-xs font-black uppercase tracking-wider text-blue-600">
+                    Welcome to JobVanta
+                  </p>
+                  <p className="text-sm font-bold text-slate-900">
+                    Ready to activate {PLAN_DISPLAY_NAMES[resumeCheckoutPlan]} (${PLAN_PRICING_MONTHLY_USD[resumeCheckoutPlan]}/mo)?
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={isLoading}
+                  onClick={() => {
+                    const target = PLANS.find((p) => p.id === resumeCheckoutPlan);
+                    if (target) handlePlanClick(target);
+                  }}
+                  className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-black shrink-0 cursor-pointer transition-all disabled:opacity-50"
+                >
+                  Continue to Checkout
+                </button>
+              </div>
+            )}
+
+            {/* Optional Promo Code Bar */}
+            <div className="mt-8 max-w-md mx-auto">
+              {appliedPromo ? (
+                <div className="inline-flex items-center gap-2.5 px-4 py-2 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold">
+                  <Tag className="w-3.5 h-3.5 text-emerald-600" />
+                  <span>
+                    Code <span className="font-black">{appliedPromo.code}</span> applied ({appliedPromo.discountLabel})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAppliedPromo(null);
+                      setPromoInput('');
+                    }}
+                    className="p-0.5 hover:bg-emerald-100 rounded-full cursor-pointer"
+                    aria-label="Remove promo code"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ) : (
+                <div className="flex items-center gap-2 bg-white border border-slate-200 rounded-2xl p-1.5 shadow-sm">
+                  <Tag className="w-4 h-4 text-slate-400 ml-2.5 shrink-0" />
+                  <input
+                    type="text"
+                    value={promoInput}
+                    onChange={(e) => {
+                      setPromoInput(e.target.value.toUpperCase());
+                      if (promoError) setPromoError(null);
+                    }}
+                    placeholder="Have a promo code?"
+                    className="flex-1 bg-transparent text-xs font-bold text-slate-900 placeholder:text-slate-400 focus:outline-none px-1"
+                  />
+                  <button
+                    type="button"
+                    disabled={!promoInput.trim() || validatingPromo}
+                    onClick={handleApplyPromo}
+                    className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-black disabled:opacity-40 cursor-pointer transition-all"
+                  >
+                    {validatingPromo ? 'Checking...' : 'Apply'}
+                  </button>
+                </div>
+              )}
+              {promoError && (
+                <p className="text-xs font-bold text-rose-600 mt-2">{promoError}</p>
+              )}
             </div>
           </div>
 
@@ -220,19 +369,31 @@ export default function PricingPage() {
                       <div className="flex items-center justify-between text-xs">
                         <span className="font-bold text-slate-500">Resumes / CVs:</span>
                         <span className="font-black text-slate-900">
-                          {isAccelerator ? "Unlimited" : isPro ? "Up to 5 Resumes" : "1 Master Resume"}
+                          {isAccelerator
+                            ? "Unlimited"
+                            : isPro
+                            ? `Up to ${DEFAULT_SYSTEM_QUOTAS.pro_max_resumes} Resumes`
+                            : `${DEFAULT_SYSTEM_QUOTAS.free_max_resumes} Master Resume`}
                         </span>
                       </div>
                       <div className="flex items-center justify-between text-xs">
                         <span className="font-bold text-slate-500">AI Auto-Applies:</span>
                         <span className={`font-black ${isPro || isAccelerator ? "text-blue-600" : "text-slate-900"}`}>
-                          {isAccelerator ? "50 / day (~1,500/mo)" : isPro ? "15 / day (~450/mo)" : "3 Free Trial Applies"}
+                          {isAccelerator
+                            ? `${DEFAULT_SYSTEM_QUOTAS.unlimited_daily_ai_applies} / day (~${(DEFAULT_SYSTEM_QUOTAS.unlimited_daily_ai_applies * 30).toLocaleString()}/mo)`
+                            : isPro
+                            ? `${DEFAULT_SYSTEM_QUOTAS.pro_daily_ai_applies} / day (~${(DEFAULT_SYSTEM_QUOTAS.pro_daily_ai_applies * 30).toLocaleString()}/mo)`
+                            : `${DEFAULT_SYSTEM_QUOTAS.free_daily_ai_applies} Free Trial Applies`}
                         </span>
                       </div>
                       <div className="flex items-center justify-between text-xs">
                         <span className="font-bold text-slate-500">Interview Coach:</span>
                         <span className="font-black text-slate-900">
-                          {isAccelerator ? "Full + Voice Coach" : isPro ? "Full Job-Specific Q&A" : "1 Practice Session"}
+                          {isAccelerator
+                            ? "Full + Voice Coach"
+                            : isPro
+                            ? "Full Job-Specific Q&A"
+                            : `${DEFAULT_SYSTEM_QUOTAS.free_trial_qa_sessions} Practice Session`}
                         </span>
                       </div>
                     </div>
@@ -303,23 +464,23 @@ export default function PricingPage() {
                   <thead>
                     <tr className="border-b border-slate-100 bg-slate-50/50">
                       <th className="py-4 px-6 text-xs font-black uppercase tracking-wider text-slate-500">Feature</th>
-                      <th className="py-4 px-6 text-xs font-black uppercase tracking-wider text-slate-600 text-center">Starter</th>
-                      <th className="py-4 px-6 text-xs font-black uppercase tracking-wider text-blue-600 text-center">Pro ($19)</th>
-                      <th className="py-4 px-6 text-xs font-black uppercase tracking-wider text-purple-600 text-center">Accelerator ($49)</th>
+                      <th className="py-4 px-6 text-xs font-black uppercase tracking-wider text-slate-600 text-center">{PLAN_DISPLAY_NAMES.free}</th>
+                      <th className="py-4 px-6 text-xs font-black uppercase tracking-wider text-blue-600 text-center">Pro (${PLAN_PRICING_MONTHLY_USD.pro})</th>
+                      <th className="py-4 px-6 text-xs font-black uppercase tracking-wider text-purple-600 text-center">Accelerator (${PLAN_PRICING_MONTHLY_USD.unlimited})</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 text-sm font-semibold text-slate-700">
                     <tr>
                       <td className="py-4 px-6 font-bold text-slate-900">Resumes / CVs Allowed</td>
-                      <td className="py-4 px-6 text-center text-slate-600">1 Master Resume</td>
-                      <td className="py-4 px-6 text-center font-bold text-blue-600">5 Resumes</td>
+                      <td className="py-4 px-6 text-center text-slate-600">{DEFAULT_SYSTEM_QUOTAS.free_max_resumes} Master Resume</td>
+                      <td className="py-4 px-6 text-center font-bold text-blue-600">{DEFAULT_SYSTEM_QUOTAS.pro_max_resumes} Resumes</td>
                       <td className="py-4 px-6 text-center font-bold text-purple-600">Unlimited</td>
                     </tr>
                     <tr>
                       <td className="py-4 px-6 font-bold text-slate-900">AI 1-Tap Auto-Applies</td>
-                      <td className="py-4 px-6 text-center text-slate-600">3 Total (Free Trial)</td>
-                      <td className="py-4 px-6 text-center font-bold text-blue-600">15 / Day (~450/mo)</td>
-                      <td className="py-4 px-6 text-center font-bold text-purple-600">50 / Day (~1,500/mo)</td>
+                      <td className="py-4 px-6 text-center text-slate-600">{DEFAULT_SYSTEM_QUOTAS.free_daily_ai_applies} Total (Lifetime Trial)</td>
+                      <td className="py-4 px-6 text-center font-bold text-blue-600">{DEFAULT_SYSTEM_QUOTAS.pro_daily_ai_applies} / Day (~{(DEFAULT_SYSTEM_QUOTAS.pro_daily_ai_applies * 30).toLocaleString()}/mo)</td>
+                      <td className="py-4 px-6 text-center font-bold text-purple-600">{DEFAULT_SYSTEM_QUOTAS.unlimited_daily_ai_applies} / Day (~{(DEFAULT_SYSTEM_QUOTAS.unlimited_daily_ai_applies * 30).toLocaleString()}/mo)</td>
                     </tr>
                     <tr>
                       <td className="py-4 px-6 font-bold text-slate-900">Verified Job Searches</td>

@@ -6,6 +6,36 @@ import { notifyJobSaved, notifyStatusChange } from "@/store/useNotificationStore
 
 export type JobPlatform = "greenhouse" | "lever" | "workable" | "wellfound";
 
+export type CompatibilityVerdict = "Strong Match" | "Good Fit" | "Stretch Role" | "Low Match";
+
+export interface JobCompatibilityAnalysis {
+  overallScore: number;
+  subScores: {
+    skillsMatch: number;
+    experienceMatch: number;
+    roleAlignment: number;
+    atsKeywordReadiness: number;
+  };
+  verdict: CompatibilityVerdict;
+  matchedSkills: string[];
+  missingSkills: string[];
+  strengths: string[];
+  gapRecommendations: string[];
+  summary: string;
+}
+
+export interface JobCompatibilityCacheEntry {
+  jobKey: string;
+  resumeId: string;
+  resumeTitle: string;
+  cached: boolean;
+  source?: "gemini" | "fallback";
+  aiPaused?: boolean;
+  analyzedAt: string;
+  expiresAt?: string;
+  analysis: JobCompatibilityAnalysis;
+}
+
 export interface Job {
   id: string;
   title: string;
@@ -31,8 +61,10 @@ export interface Job {
   fetched_at?: string;
   skills: string[];
   tags?: string[];
-  match_score?: number;
-  matchScore?: number;
+  match_score?: number | null;
+  matchScore?: number | null;
+  compatibilityVerdict?: CompatibilityVerdict | null;
+  isAiScored?: boolean;
   applied_status?: string;
   saved_status?: boolean;
   responsibilities?: string[];
@@ -48,12 +80,20 @@ export interface SavedJob {
   job_url: string | null;
   location: string | null;
   status: "saved" | "applied" | "interviewing" | "offered" | "rejected";
+  notes?: string | null;
   metadata: Job | null;
   created_at: string;
   updated_at: string;
 }
 
 export type JobStatus = SavedJob["status"];
+
+export interface SearchHistoryItem {
+  id: string;
+  search_query: string;
+  location: string | null;
+  created_at: string;
+}
 
 interface JobState {
   // Search state
@@ -65,14 +105,22 @@ interface JobState {
   isLoading: boolean;
   error: string | null;
   hasSearched: boolean;
+  lastFetchedAt: string | null;
+  isCachedResult: boolean;
+  searchHistory: SearchHistoryItem[];
 
   // Saved jobs state
   savedJobs: SavedJob[];
   savedJobIds: Set<string>;
   isSavedLoading: boolean;
 
+  // Compatibility cache
+  compatibilityCache: Record<string, JobCompatibilityCacheEntry>;
+  setCompatibilityResult: (cacheKey: string, entry: JobCompatibilityCacheEntry) => void;
+  updateJobMatchScore: (jobId: string, score: number, verdict?: CompatibilityVerdict) => void;
+
   // Actions
-  searchJobs: (query: string, location?: string) => Promise<void>;
+  searchJobs: (query: string, location?: string, forceRefresh?: boolean) => Promise<void>;
   searchByResume: (
     skills: string[],
     filters?: {
@@ -85,8 +133,11 @@ interface JobState {
     },
     resumeId?: string,
     platforms?: JobPlatform[],
-    query?: string
+    query?: string,
+    forceRefresh?: boolean
   ) => Promise<void>;
+  fetchSearchHistory: () => Promise<void>;
+  clearSearchHistory: () => Promise<void>;
   setSelectedPlatforms: (platforms: JobPlatform[]) => void;
   togglePlatform: (platform: JobPlatform) => void;
   saveJob: (job: Job) => Promise<void>;
@@ -111,10 +162,36 @@ export const useJobStore = create<JobState>()((set, get) => ({
   isLoading: false,
   error: null,
   hasSearched: false,
+  lastFetchedAt: null,
+  isCachedResult: false,
+  searchHistory: [],
 
   savedJobs: [],
   savedJobIds: new Set<string>(),
   isSavedLoading: false,
+
+  compatibilityCache: {},
+  setCompatibilityResult: (cacheKey, entry) =>
+    set((state) => ({
+      compatibilityCache: { ...state.compatibilityCache, [cacheKey]: entry },
+    })),
+  updateJobMatchScore: (jobId, score, verdict) =>
+    set((state) => {
+      const patchJob = (j: Job): Job =>
+        j.id === jobId
+          ? {
+              ...j,
+              match_score: score,
+              matchScore: score,
+              compatibilityVerdict: verdict ?? j.compatibilityVerdict,
+              isAiScored: true,
+            }
+          : j;
+      return {
+        searchResults: state.searchResults.map(patchJob),
+        selectedJob: state.selectedJob ? patchJob(state.selectedJob) : null,
+      };
+    }),
 
   setSelectedPlatforms: (platforms) => set({ selectedPlatforms: platforms }),
   
@@ -135,7 +212,7 @@ export const useJobStore = create<JobState>()((set, get) => ({
   setLocationFilter: (location) => set({ locationFilter: location }),
   setHasSearched: (val) => set({ hasSearched: val }),
 
-  searchJobs: async (query, location) => {
+  searchJobs: async (query, location, forceRefresh = false) => {
     set({ isLoading: true, error: null, searchQuery: query, locationFilter: location || "" });
     try {
       const controller = new AbortController();
@@ -150,6 +227,7 @@ export const useJobStore = create<JobState>()((set, get) => ({
           query,
           filters: { location },
           platforms: get().selectedPlatforms,
+          forceRefresh: Boolean(forceRefresh),
         }),
         signal: controller.signal,
       });
@@ -163,25 +241,23 @@ export const useJobStore = create<JobState>()((set, get) => ({
       }
       if (!res.ok) throw new Error(data?.error || "Search request failed");
 
-      set({ searchResults: data.jobs || [], isLoading: false, hasSearched: true });
+      set({
+        searchResults: data.jobs || [],
+        isLoading: false,
+        hasSearched: true,
+        lastFetchedAt: data.fetchedAt || new Date().toISOString(),
+        isCachedResult: Boolean(data.cached),
+      });
 
-      // Save search to history (fire-and-forget)
-      const supabase = createClient();
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
-      if (user) {
-        supabase
-          .from("job_search_history")
-          .insert({ user_id: user.id, search_query: query, location })
-          .then(() => {});
+      if (!data.cached) {
+        get().fetchSearchHistory();
       }
     } catch (err) {
-      set({ error: (err as Error).message, isLoading: false });
+      set({ error: (err as Error).message, isLoading: false, hasSearched: true });
     }
   },
 
-  searchByResume: async (skills, filters, resumeId, platforms, query) => {
+  searchByResume: async (skills, filters, resumeId, platforms, query, forceRefresh = false) => {
     set({ isLoading: true, error: null, hasSearched: true });
     try {
       const controller = new AbortController();
@@ -201,6 +277,7 @@ export const useJobStore = create<JobState>()((set, get) => ({
           filters,
           platforms: activePlatforms,
           query: q || undefined,
+          forceRefresh: Boolean(forceRefresh),
         }),
         signal: controller.signal,
       });
@@ -218,9 +295,60 @@ export const useJobStore = create<JobState>()((set, get) => ({
         searchResults: data.jobs || [],
         searchQuery: q || data.query || skills.join(", "),
         isLoading: false,
+        lastFetchedAt: data.fetchedAt || new Date().toISOString(),
+        isCachedResult: Boolean(data.cached),
       });
+
+      if (!data.cached) {
+        get().fetchSearchHistory();
+      }
     } catch (err) {
       set({ error: (err as Error).message, isLoading: false });
+    }
+  },
+
+  fetchSearchHistory: async () => {
+    try {
+      const supabase = createClient();
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+      if (!user) return;
+      const { data, error } = await supabase
+        .from("job_search_history")
+        .select("id, search_query, location, created_at")
+        .eq("user_id", user.id)
+        .order("created_at", { ascending: false })
+        .limit(8);
+      if (!error && Array.isArray(data)) {
+        // Deduplicate by query+location keeping most recent
+        const seen = new Set<string>();
+        const unique: SearchHistoryItem[] = [];
+        for (const item of data) {
+          const key = `${(item.search_query || "").toLowerCase()}|${(item.location || "").toLowerCase()}`;
+          if (!seen.has(key) && item.search_query?.trim()) {
+            seen.add(key);
+            unique.push(item as SearchHistoryItem);
+          }
+        }
+        set({ searchHistory: unique.slice(0, 6) });
+      }
+    } catch {
+      // non-blocking
+    }
+  },
+
+  clearSearchHistory: async () => {
+    try {
+      const supabase = createClient();
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+      if (!user) return;
+      await supabase.from("job_search_history").delete().eq("user_id", user.id);
+      set({ searchHistory: [] });
+    } catch {
+      // non-blocking
     }
   },
 
@@ -445,6 +573,9 @@ export const useJobStore = create<JobState>()((set, get) => ({
       isLoading: false,
       error: null,
       hasSearched: false,
+      lastFetchedAt: null,
+      isCachedResult: false,
+      searchHistory: [],
       savedJobs: [],
       savedJobIds: new Set(),
       isSavedLoading: false,

@@ -9,6 +9,7 @@ export interface Notification {
   read: boolean;
   createdAt: string;
   actionUrl?: string;
+  source?: "local" | "cloud";
   metadata?: Record<string, any>;
 }
 
@@ -16,15 +17,21 @@ interface NotificationState {
   notifications: Notification[];
   unreadCount: number;
   filter: "all" | "unread" | "job_saved" | "status_change" | "resume_created" | "system";
+  isSyncingCloud: boolean;
+  lastSyncedAt: number;
 
   // Actions
   setFilter: (filter: NotificationState["filter"]) => void;
   pushNotification: (notif: Omit<Notification, "id" | "read" | "createdAt">) => void;
+  syncFromServer: (options?: { force?: boolean }) => Promise<void>;
   markAsRead: (id: string) => void;
   markAllAsRead: () => void;
   deleteNotification: (id: string) => void;
   clearAll: () => void;
+  resetLocalOnly: () => void;
 }
+
+const SYNC_COOLDOWN_MS = 30_000;
 
 export const useNotificationStore = create<NotificationState>()(
   persist(
@@ -32,6 +39,8 @@ export const useNotificationStore = create<NotificationState>()(
       notifications: [],
       unreadCount: 0,
       filter: "all",
+      isSyncingCloud: false,
+      lastSyncedAt: 0,
 
       setFilter: (filter) => set({ filter }),
 
@@ -40,16 +49,79 @@ export const useNotificationStore = create<NotificationState>()(
           ...notif,
           id: `notif_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
           read: false,
+          source: notif.source || "local",
           createdAt: new Date().toISOString(),
         };
-        const updated = [newNotif, ...get().notifications].slice(0, 100); // cap at 100
+        const updated = [newNotif, ...get().notifications].slice(0, 100);
         set({
           notifications: updated,
           unreadCount: updated.filter((n) => !n.read).length,
         });
       },
 
+      syncFromServer: async (options) => {
+        const state = get();
+        if (state.isSyncingCloud) return;
+        const now = Date.now();
+        if (!options?.force && state.lastSyncedAt > 0 && now - state.lastSyncedAt < SYNC_COOLDOWN_MS) {
+          return;
+        }
+        set({ isSyncingCloud: true });
+        try {
+          const res = await fetch("/api/notifications/history");
+          if (!res.ok) return;
+          const data = await res.json().catch(() => ({}));
+          if (!data?.success || !Array.isArray(data.notifications)) return;
+
+          const existingById = new Map(get().notifications.map((n) => [n.id, n]));
+          // Preserve local-only notifications; replace cloud items with fresh server truth
+          // so dismissed items never resurrect and cross-device read state stays synchronized
+          const localOnly = get().notifications.filter((n) => n.source !== "cloud");
+          const serverCloud: Notification[] = data.notifications.map((row: any) => {
+            const mappedType: Notification["type"] =
+              row.notificationType === "job_match"
+                ? "job_saved"
+                : row.notificationType === "application_update" ||
+                    row.notificationType === "interview_reminder"
+                  ? "status_change"
+                  : "system";
+
+            const prev = existingById.get(row.id);
+            return {
+              id: row.id,
+              type: mappedType,
+              title: row.title || "JobVanta Alert",
+              message: row.message || "",
+              read: Boolean(row.read || prev?.read),
+              createdAt: row.createdAt || new Date().toISOString(),
+              actionUrl: row.deepLink || undefined,
+              source: "cloud" as const,
+              metadata: {
+                ...(row.payload || {}),
+                notificationType: row.notificationType,
+                status: row.status,
+              },
+            };
+          });
+
+          const merged = [...localOnly, ...serverCloud].sort(
+            (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+          );
+          const capped = merged.slice(0, 100);
+          set({
+            notifications: capped,
+            unreadCount: capped.filter((n) => !n.read).length,
+            lastSyncedAt: Date.now(),
+          });
+        } catch (err) {
+          console.warn("[Web NotificationStore] Cloud sync warning:", err);
+        } finally {
+          set({ isSyncingCloud: false });
+        }
+      },
+
       markAsRead: (id) => {
+        const target = get().notifications.find((n) => n.id === id);
         const updated = get().notifications.map((n) =>
           n.id === id ? { ...n, read: true } : n
         );
@@ -57,22 +129,62 @@ export const useNotificationStore = create<NotificationState>()(
           notifications: updated,
           unreadCount: updated.filter((n) => !n.read).length,
         });
+
+        if (target?.source === "cloud" || id.startsWith("cloud_")) {
+          fetch("/api/notifications/history", {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ id }),
+          }).catch(() => {});
+        }
       },
 
       markAllAsRead: () => {
+        const hasCloud = get().notifications.some((n) => n.source === "cloud");
         const updated = get().notifications.map((n) => ({ ...n, read: true }));
         set({ notifications: updated, unreadCount: 0 });
+
+        if (hasCloud) {
+          fetch("/api/notifications/history", {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ all: true }),
+          }).catch(() => {});
+        }
       },
 
       deleteNotification: (id) => {
+        const target = get().notifications.find((n) => n.id === id);
         const updated = get().notifications.filter((n) => n.id !== id);
         set({
           notifications: updated,
           unreadCount: updated.filter((n) => !n.read).length,
         });
+
+        if (target?.source === "cloud" || id.startsWith("cloud_")) {
+          fetch("/api/notifications/history", {
+            method: "DELETE",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ id }),
+          }).catch(() => {});
+        }
       },
 
-      clearAll: () => set({ notifications: [], unreadCount: 0 }),
+      clearAll: () => {
+        const hasCloud = get().notifications.some((n) => n.source === "cloud");
+        set({ notifications: [], unreadCount: 0 });
+
+        if (hasCloud) {
+          fetch("/api/notifications/history", {
+            method: "DELETE",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ all: true }),
+          }).catch(() => {});
+        }
+      },
+
+      // Safe local-only reset for account sign-out (does NOT dismiss cloud notifications in DB)
+      resetLocalOnly: () => set({ notifications: [], unreadCount: 0, lastSyncedAt: 0 }),
     }),
     {
       name: "jobvanta-notifications",

@@ -23,6 +23,8 @@ interface LiveTemplateBarProps {
   currentTemplateId: string;
   onSelectTemplate: (templateId: string) => void;
   onOpenFullGallery: () => void;
+  isPremium?: boolean;
+  onUpgradeRequired?: (templateName: string) => void;
   className?: string;
   compact?: boolean;
 }
@@ -44,6 +46,8 @@ export default function LiveTemplateBar({
   currentTemplateId,
   onSelectTemplate,
   onOpenFullGallery,
+  isPremium = true,
+  onUpgradeRequired,
   className = "",
   compact = false,
 }: LiveTemplateBarProps) {
@@ -73,7 +77,15 @@ export default function LiveTemplateBar({
     }
   };
 
-  const handleSelect = (id: string, name: string) => {
+  const handleSelect = (id: string, name: string, premiumTemplate: boolean) => {
+    if (premiumTemplate && !isPremium) {
+      if (onUpgradeRequired) {
+        onUpgradeRequired(name);
+      } else {
+        toast.info(`"${name}" requires Job Hunter Pro or Career Accelerator.`);
+      }
+      return;
+    }
     if (id === currentTemplateId) return;
     onSelectTemplate(id);
     toast.success(`Switched to ${name} template`, {
@@ -120,13 +132,13 @@ export default function LiveTemplateBar({
           return (
             <button
               key={tmpl.id}
-              onClick={() => handleSelect(tmpl.id, tmpl.name)}
+              onClick={() => handleSelect(tmpl.id, tmpl.name, tmpl.premium)}
               className={`group relative flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold transition-all duration-150 shrink-0 select-none ${
                 isSelected
                   ? "bg-slate-900 text-white shadow-sm ring-2 ring-blue-500 ring-offset-1"
                   : "bg-white hover:bg-slate-50 text-slate-600 hover:text-slate-900 border border-slate-200 shadow-2xs"
               }`}
-              title={`${tmpl.name} (${tmpl.category})`}
+              title={`${tmpl.name} (${tmpl.category})${tmpl.premium ? " — Pro" : ""}`}
             >
               {/* Color Dot */}
               <span
@@ -139,6 +151,10 @@ export default function LiveTemplateBar({
               <span className="whitespace-nowrap tracking-tight text-[11px]">
                 {meta.label}
               </span>
+
+              {tmpl.premium && !isSelected && (
+                <Crown className="w-2.5 h-2.5 text-amber-500 shrink-0" />
+              )}
 
               {/* Checkmark for Selected */}
               {isSelected && (

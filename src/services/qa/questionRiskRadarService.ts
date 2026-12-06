@@ -27,6 +27,12 @@ export function evaluateQuestionRisk(
   let riskReason = question.risk_reason || "";
 
   const truthStatus = answer?.truth_status || "verified";
+  const isCompensationDivergence =
+    Boolean(memory?.divergences?.salaryRangeChanged) &&
+    (question.category === "compensation" ||
+      /\b(salary|compensation|pay|package|rate)\b/i.test(
+        question.question_text || (question as any).questionText || ""
+      ));
 
   // 1. Critical Conflict from Truth Lock -> Highest Risk (🔴)
   if (truthStatus === "conflict") {
@@ -34,44 +40,90 @@ export function evaluateQuestionRisk(
     evidenceStrength = "conflicting";
     preparationPriority = "prepare_first";
     questionLikelihood = "very_likely";
-    const conflictDetail = answer?.verification_details?.claims.find(c => c.status === "conflict");
-    riskReason = conflictDetail?.conflictReason || "Unresolved contradiction between historical application data and current statements.";
+    const conflictDetail = answer?.verification_details?.claims?.find(
+      (c) => c.status === "conflict"
+    );
+    riskReason =
+      conflictDetail?.conflictReason ||
+      "Unresolved contradiction between historical application data and current statements.";
   }
 
-  // 2. Missing Evidence / Needs Clarification -> High Risk (🔴)
-  else if (truthStatus === "needs_clarification") {
+  // 2. Compensation Divergence vs Submitted Application -> Highest Risk (🔴)
+  else if (isCompensationDivergence) {
+    riskGroup = "important";
+    evidenceStrength = "conflicting";
+    preparationPriority = "prepare_first";
+    questionLikelihood = "very_likely";
+    const submittedSalary = memory?.applicationTruth?.statedSalaryExpectation;
+    riskReason = submittedSalary
+      ? `Your current salary target differs from the ${submittedSalary} stated on this application. Align your framing before the interview.`
+      : "Your salary expectation has changed since you submitted this application. Prepare a consistent, truthful framing.";
+  }
+
+  // 3. Missing Evidence / Needs Clarification -> High Risk (🔴)
+  else if (
+    truthStatus === "needs_clarification" ||
+    truthStatus === "insufficient_evidence"
+  ) {
     riskGroup = "important";
     evidenceStrength = "missing";
     preparationPriority = "prepare_first";
     questionLikelihood = "very_likely";
-    riskReason = "Crucial job requirement lacks explicit resume evidence; requires simple clarification to establish your talking points.";
+    riskReason =
+      riskReason ||
+      "Crucial job requirement lacks explicit resume evidence; clarify your real exposure before interviewing.";
   }
 
-  // 3. High Risk / High Priority Role Requirement -> High Risk (🔴)
+  // 4. High Risk / High Priority Role Requirement -> High Risk (🔴)
   else if (question.priority === "high" && question.risk_level === "high") {
     riskGroup = "important";
     evidenceStrength = "limited";
     preparationPriority = "prepare_first";
     questionLikelihood = "very_likely";
-    riskReason = riskReason || "Core job responsibility where employer expectations are high and answers will be scrutinized.";
+    riskReason =
+      riskReason ||
+      "Core job responsibility where employer expectations are high and answers will be scrutinized.";
   }
 
-  // 4. Moderate Requirement / Medium Risk -> Prepare Carefully (🟡)
-  else if (question.priority === "high" || question.risk_level === "medium" || truthStatus === "unverified") {
+  // 5. High Risk with Medium/Low Priority -> Prepare Carefully (🟡), NEVER Strong
+  else if (question.risk_level === "high") {
     riskGroup = "prepare";
-    evidenceStrength = truthStatus === "unverified" ? "limited" : "moderate";
+    evidenceStrength = "limited";
     preparationPriority = "prepare_next";
     questionLikelihood = "likely";
-    riskReason = riskReason || "Important interview competency where structured STAR articulation will make a strong impression.";
+    riskReason =
+      riskReason ||
+      "High-scrutiny topic where vague or improvised answers can raise red flags. Rehearse a clear, evidence-backed response.";
   }
 
-  // 5. Strong Evidence & Verified Background -> Strong Area (🟢)
+  // 6. Moderate Requirement / Medium Risk / Unverified or Stale -> Prepare Carefully (🟡)
+  else if (
+    question.priority === "high" ||
+    question.risk_level === "medium" ||
+    truthStatus === "unverified" ||
+    truthStatus === "stale"
+  ) {
+    riskGroup = "prepare";
+    evidenceStrength =
+      truthStatus === "unverified" || truthStatus === "stale"
+        ? "limited"
+        : "moderate";
+    preparationPriority = "prepare_next";
+    questionLikelihood = "likely";
+    riskReason =
+      riskReason ||
+      "Important interview competency where structured STAR articulation will make a strong impression.";
+  }
+
+  // 7. Strong Evidence & Verified Background -> Strong Area (🟢)
   else {
     riskGroup = "strong";
     evidenceStrength = "strong";
     preparationPriority = "ready";
     questionLikelihood = question.priority === "low" ? "possible" : "likely";
-    riskReason = riskReason || "Your submitted resume directly supports this competency with verified career achievements.";
+    riskReason =
+      riskReason ||
+      "Your submitted resume directly supports this competency with verified career achievements.";
   }
 
   return {
@@ -99,21 +151,51 @@ export function selectTopQuestionsToPrepare(
   items: RiskRadarItem[],
   limit: number = 3
 ): RiskRadarItem[] {
-  // Sort priority: Important (🔴) first, then unreviewed Prepare (🟡), then Strong (🟢)
-  const priorityWeights: Record<RiskGroupType, number> = {
+  // Deterministic priority:
+  // 1. Risk tier: Important (🔴) > Prepare (🟡) > Strong (🟢)
+  // 2. Unreviewed before reviewed
+  // 3. Truth severity: conflict > needs_clarification/insufficient_evidence > unverified/stale > verified
+  // 4. Question priority: high > medium > low
+  // 5. Risk level: high > medium > low
+  const groupWeights: Record<RiskGroupType, number> = {
     important: 3,
     prepare: 2,
     strong: 1,
   };
+  const truthWeights: Record<string, number> = {
+    conflict: 4,
+    needs_clarification: 3,
+    insufficient_evidence: 3,
+    unverified: 2,
+    stale: 2,
+    verified: 1,
+    confirmed_by_user: 1,
+  };
+  const levelWeights: Record<string, number> = {
+    high: 3,
+    medium: 2,
+    low: 1,
+  };
 
   const sorted = [...items].sort((a, b) => {
-    const weightDiff = priorityWeights[b.riskGroup] - priorityWeights[a.riskGroup];
-    if (weightDiff !== 0) return weightDiff;
+    const groupDiff = groupWeights[b.riskGroup] - groupWeights[a.riskGroup];
+    if (groupDiff !== 0) return groupDiff;
 
-    // Secondary sort: unreviewed before reviewed
     if (a.isReviewed !== b.isReviewed) {
       return a.isReviewed ? 1 : -1;
     }
+
+    const truthDiff =
+      (truthWeights[b.truthStatus] || 1) - (truthWeights[a.truthStatus] || 1);
+    if (truthDiff !== 0) return truthDiff;
+
+    const priorityDiff =
+      (levelWeights[b.priority] || 2) - (levelWeights[a.priority] || 2);
+    if (priorityDiff !== 0) return priorityDiff;
+
+    const riskDiff =
+      (levelWeights[b.riskLevel] || 1) - (levelWeights[a.riskLevel] || 1);
+    if (riskDiff !== 0) return riskDiff;
 
     return 0;
   });

@@ -21,16 +21,25 @@ import DashboardLayout from "@/components/layouts/DashboardLayout";
 import JobCard from "@/components/jobs/JobCard";
 import ApplyModal from "@/components/jobs/ApplyModal";
 import MissingFieldsModal from "@/components/jobs/MissingFieldsModal";
-import { useJobStore, SavedJob, Job } from "@/store/useJobStore";
+import { useJobStore, SavedJob, Job, JobStatus } from "@/store/useJobStore";
 import { useResumeStore, UserResume } from "@/store/useResumeStore";
 import { useSubscriptionStore } from "@/store/useSubscription";
 import { createClient } from "@/utils/supabase/client";
 import { FormFieldDefinition, detectPlatform } from "@/services/automation/types";
+import { normalizeSavedJobStatusBucket } from "@/utils/jobDetailsHelpers";
 import { toast } from "sonner";
 import { useRouter } from "next/navigation";
 
+const PIPELINE_STAGES: { id: JobStatus; label: string }[] = [
+  { id: "saved", label: "Saved" },
+  { id: "applied", label: "Applied" },
+  { id: "interviewing", label: "Interviewing" },
+  { id: "offered", label: "Offered" },
+  { id: "rejected", label: "Rejected" },
+];
+
 export default function SavedJobsPage() {
-  const { savedJobs, isSavedLoading, fetchSavedJobs, unsaveJob } = useJobStore();
+  const { savedJobs, isSavedLoading, fetchSavedJobs, updateJobStatus } = useJobStore();
   const { userResumes, fetchUserResumes } = useResumeStore();
   const { getPlanTier } = useSubscriptionStore();
   const planTier = getPlanTier();
@@ -39,6 +48,7 @@ export default function SavedJobsPage() {
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<"all" | "saved" | "applied" | "in_progress">("all");
   const [platformFilter, setPlatformFilter] = useState<string>("all");
+  const [sortBy, setSortBy] = useState<"recent" | "match" | "company">("recent");
   const [selectedResume, setSelectedResume] = useState<UserResume | null>(null);
 
   // Application Tracking state from Supabase
@@ -169,15 +179,16 @@ export default function SavedJobsPage() {
     return () => clearInterval(interval);
   }, [hasActiveApplications, loadUserApplications]);
 
-  // Default selected resume for apply flow
+  // Default selected resume (prefers primary) for apply flow
   useEffect(() => {
     if (userResumes.length > 0 && !selectedResume) {
-      setSelectedResume(userResumes[0]);
+      const primary = userResumes.find((r) => r.is_primary) || userResumes[0];
+      setSelectedResume(primary);
     }
   }, [userResumes, selectedResume]);
 
   // Convert SavedJob to full Job model for JobCard component reuse
-  const normalizedJobs: { savedJobId: string; job: Job; appStatus: string }[] = useMemo(() => {
+  const normalizedJobs: { savedJobId: string; savedStatus: JobStatus; createdAt: string; job: Job; appStatus: string }[] = useMemo(() => {
     return savedJobs.map((sj) => {
       const meta: any = sj.metadata || {};
       const applyUrl = sj.job_url || meta.applyLink || meta.job_url || "";
@@ -193,6 +204,13 @@ export default function SavedJobsPage() {
       } else if (sj.status && sj.status !== "saved") {
         appStatus = sj.status;
       }
+
+      const rawScore =
+        typeof meta.match_score === "number" && meta.match_score > 0
+          ? meta.match_score
+          : typeof meta.matchScore === "number" && meta.matchScore > 0
+          ? meta.matchScore
+          : null;
 
       const job: Job = {
         id: meta.id || sj.id,
@@ -215,24 +233,25 @@ export default function SavedJobsPage() {
         fetched_at: sj.created_at,
         skills: meta.skills || [],
         tags: meta.tags || meta.skills || [],
-        match_score: meta.match_score || meta.matchScore || 85,
-        matchScore: meta.matchScore || meta.match_score || 85,
+        match_score: rawScore,
+        matchScore: rawScore,
         applied_status: appStatus,
-        saved_status: true, // Saved jobs always show active heart!
+        saved_status: true,
       };
 
       return {
         savedJobId: sj.id,
+        savedStatus: sj.status || "saved",
+        createdAt: sj.created_at,
         job,
         appStatus,
       };
     });
   }, [savedJobs, applicationsMap]);
 
-  // Filtered jobs
+  // Filtered & sorted jobs using canonical bucket mapping
   const filteredJobs = useMemo(() => {
-    return normalizedJobs.filter(({ job, appStatus }) => {
-      // Search text query
+    const filtered = normalizedJobs.filter(({ job, appStatus }) => {
       const matchesSearch =
         !searchQuery ||
         job.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -241,22 +260,24 @@ export default function SavedJobsPage() {
 
       if (!matchesSearch) return false;
 
-      // Platform filter
       if (platformFilter !== "all" && job.platform?.toLowerCase() !== platformFilter.toLowerCase()) {
         return false;
       }
 
-      // Status filter
       if (statusFilter === "all") return true;
-      if (statusFilter === "saved") return appStatus === "not_applied" || appStatus === "saved";
-      if (statusFilter === "applied") return appStatus === "applied" || appStatus === "submitted";
-      if (statusFilter === "in_progress") {
-        return ["queued", "detecting_fields", "missing_info", "submitting", "interviewing"].includes(appStatus);
-      }
-
-      return true;
+      return normalizeSavedJobStatusBucket(appStatus) === statusFilter;
     });
-  }, [normalizedJobs, searchQuery, statusFilter, platformFilter]);
+
+    if (sortBy === "match") {
+      return [...filtered].sort((a, b) => (b.job.match_score ?? -1) - (a.job.match_score ?? -1));
+    }
+    if (sortBy === "company") {
+      return [...filtered].sort((a, b) => a.job.company.localeCompare(b.job.company));
+    }
+    return [...filtered].sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+  }, [normalizedJobs, searchQuery, statusFilter, platformFilter, sortBy]);
 
   const handleOpenApplyModal = (job: Job) => {
     setSelectedApplyJob(job);
@@ -265,7 +286,9 @@ export default function SavedJobsPage() {
 
   const handleResolveMissing = (job: Job) => {
     const applyUrl = job.job_url || job.applyLink || "";
-    const appRecord = applicationsMap[applyUrl];
+    const cleanUrl = applyUrl.replace(/^https?:\/\//, "").replace(/\/$/, "");
+    const appRecord =
+      applicationsMap[job.id] || applicationsMap[applyUrl] || applicationsMap[cleanUrl];
 
     if (appRecord && appRecord.missingFields.length > 0) {
       setActiveMissingAppId(appRecord.id);
@@ -274,6 +297,11 @@ export default function SavedJobsPage() {
     } else if (selectedResume) {
       router.push(`/resumes/${selectedResume.id}?applicationId=${appRecord?.id || ""}`);
     }
+  };
+
+  const handleStageChange = async (savedJobId: string, nextStatus: JobStatus) => {
+    await updateJobStatus(savedJobId, nextStatus);
+    toast.success(`Stage updated to ${nextStatus.charAt(0).toUpperCase() + nextStatus.slice(1)}`);
   };
 
   const isLoading = isSavedLoading || (savedJobs.length > 0 && isAppsLoading);
@@ -327,17 +355,17 @@ export default function SavedJobsPage() {
                 { 
                   id: "saved", 
                   label: "Ready to Apply", 
-                  count: normalizedJobs.filter(j => j.appStatus === "not_applied" || j.appStatus === "saved").length 
+                  count: normalizedJobs.filter(j => normalizeSavedJobStatusBucket(j.appStatus) === "saved").length 
                 },
                 { 
                   id: "in_progress", 
-                  label: "In Progress / Action", 
-                  count: normalizedJobs.filter(j => ["queued", "detecting_fields", "missing_info", "submitting"].includes(j.appStatus)).length 
+                  label: "In Progress / Interview", 
+                  count: normalizedJobs.filter(j => normalizeSavedJobStatusBucket(j.appStatus) === "in_progress").length 
                 },
                 { 
                   id: "applied", 
-                  label: "Applied / Submitted", 
-                  count: normalizedJobs.filter(j => j.appStatus === "applied" || j.appStatus === "submitted").length 
+                  label: "Applied / Closed", 
+                  count: normalizedJobs.filter(j => normalizeSavedJobStatusBucket(j.appStatus) === "applied").length 
                 },
               ].map((tab) => (
                 <button
@@ -361,6 +389,17 @@ export default function SavedJobsPage() {
 
             {/* Right: Search & Platform Dropdown */}
             <div className="flex flex-col sm:flex-row items-center gap-3">
+              {/* Sort Selector */}
+              <select
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value as any)}
+                className="w-full sm:w-auto px-3.5 py-2 rounded-2xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-700 outline-none focus:border-blue-500 cursor-pointer"
+              >
+                <option value="recent">Recently Saved</option>
+                <option value="match">Best Match</option>
+                <option value="company">Company A–Z</option>
+              </select>
+
               {/* Platform Filter */}
               <select
                 value={platformFilter}
@@ -443,16 +482,35 @@ export default function SavedJobsPage() {
           /* Saved Jobs Grid - Reusing JobCard Component */
           <div className="space-y-6">
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-              {filteredJobs.map(({ savedJobId, job, appStatus }, index) => (
-                <JobCard
-                  key={savedJobId}
-                  job={job}
-                  index={index}
-                  applicationStatus={appStatus}
-                  onApplyNow={() => handleOpenApplyModal(job)}
-                  onResolveMissing={() => handleResolveMissing(job)}
-                  matchSkills={selectedResume?.content?.skills || []}
-                />
+              {filteredJobs.map(({ savedJobId, savedStatus, job, appStatus }, index) => (
+                <div key={savedJobId} className="flex flex-col gap-2">
+                  <JobCard
+                    job={job}
+                    index={index}
+                    applicationStatus={appStatus}
+                    onApplyNow={() => handleOpenApplyModal(job)}
+                    onResolveMissing={() => handleResolveMissing(job)}
+                    matchSkills={selectedResume?.content?.skills || []}
+                  />
+                  {/* Quick Pipeline Stage Switcher */}
+                  <div className="flex items-center justify-between gap-2 px-4 py-2 rounded-2xl bg-white border border-slate-200/80 text-xs">
+                    <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">
+                      Pipeline Stage
+                    </span>
+                    <select
+                      value={savedStatus}
+                      onChange={(e) => handleStageChange(savedJobId, e.target.value as JobStatus)}
+                      aria-label={`Pipeline stage for ${job.title}`}
+                      className="text-xs font-bold text-slate-700 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1 outline-none focus:border-blue-500 cursor-pointer"
+                    >
+                      {PIPELINE_STAGES.map((st) => (
+                        <option key={st.id} value={st.id}>
+                          {st.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
               ))}
             </div>
           </div>

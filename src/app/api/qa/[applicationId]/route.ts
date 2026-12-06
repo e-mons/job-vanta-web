@@ -1,6 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/utils/supabase/server";
-import { buildApplicationQAContext, QAAuthorizationError, QANotFoundError } from "@/services/qa/qaContextBuilder";
+import {
+  buildApplicationQAContext,
+  QAAuthorizationError,
+  QANotFoundError,
+} from "@/services/qa/qaContextBuilder";
 
 export async function GET(
   req: NextRequest,
@@ -8,8 +12,12 @@ export async function GET(
 ) {
   try {
     const { applicationId } = await params;
+    const requestedStageId = req.nextUrl.searchParams.get("stageId");
     const supabase = await createClient();
-    const { data: { user }, error: authError } = await supabase.auth.getUser();
+    const {
+      data: { user },
+      error: authError,
+    } = await supabase.auth.getUser();
 
     if (authError || !user) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -52,24 +60,37 @@ export async function GET(
       });
     }
 
-    // 3. Fetch Stages
+    // 3. Fetch Stages & resolve active stage via live `is_active` column (never non-existent `is_current_stage`)
     const { data: stages } = await supabase
       .from("qa_preparation_stages")
       .select("*")
       .eq("workspace_id", workspace.id)
       .order("stage_order", { ascending: true });
 
-    const activeStage = (stages || []).find((s: any) => s.is_current_stage) || stages?.[0] || null;
+    const stageList = stages || [];
+    const activeStage =
+      (requestedStageId && stageList.find((s: any) => s.id === requestedStageId)) ||
+      stageList.find((s: any) => s.is_active === true) ||
+      stageList[stageList.length - 1] ||
+      null;
 
-    // 4. Fetch Questions with joined Answers
-    const { data: questions } = await supabase
+    // 4. Fetch Questions scoped to activeStage.id so multi-stage rounds never leak across stages
+    let questionsQuery = supabase
       .from("qa_questions")
-      .select(`
+      .select(
+        `
         *,
         answer:qa_answers(*)
-      `)
+      `
+      )
       .eq("workspace_id", workspace.id)
       .order("order_index", { ascending: true });
+
+    if (activeStage?.id) {
+      questionsQuery = questionsQuery.eq("stage_id", activeStage.id);
+    }
+
+    const { data: questions } = await questionsQuery;
 
     const mappedQuestions = (questions || []).map((q: any) => ({
       ...q,
@@ -87,7 +108,7 @@ export async function GET(
       success: true,
       data: {
         workspace,
-        stages: stages || [],
+        stages: stageList,
         activeStage,
         applicationMeta,
         questions: mappedQuestions,

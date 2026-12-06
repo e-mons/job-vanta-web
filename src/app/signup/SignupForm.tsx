@@ -4,30 +4,44 @@ import React, { useState } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import * as z from "zod";
-import { ArrowRight, Eye, EyeOff, Loader2 } from "lucide-react";
-import { signup, verifySignupOtp, resendSignupOtp } from "../login/actions";
+import { ArrowRight, Eye, EyeOff, Loader2, LogIn, KeyRound, ShieldCheck } from "lucide-react";
+import Link from "next/link";
+import { signup, verifySignupOtp, resendSignupOtp, type SignupActionResult } from "../login/actions";
 import { useSearchParams, useRouter } from "next/navigation";
 import { OtpCodeInput } from "@/components/auth/OtpCodeInput";
 import { createClient } from "@/utils/supabase/client";
+import { sanitizeRelativeRedirect } from "@/utils/safeRedirect";
+import { evaluatePasswordStrength, MIN_NEW_PASSWORD_LENGTH } from "@/utils/passwordStrength";
+import { PLAN_DISPLAY_NAMES, PLAN_PRICING_MONTHLY_USD } from "@/config/planCatalog";
+import { resolvePostAuthCheckoutPlan } from "@/utils/marketingHelpers";
 
 const signupSchema = z.object({
   full_name: z.string().min(2, "Full Name must be at least 2 characters."),
   email: z.string().email("Please enter a valid email address."),
-  password: z.string().min(6, "Password must be at least 6 characters."),
+  password: z.string().min(MIN_NEW_PASSWORD_LENGTH, `Password must be at least ${MIN_NEW_PASSWORD_LENGTH} characters.`),
 });
 
 type SignupFormValues = z.infer<typeof signupSchema>;
 
 export function SignupForm({ message: initialMessage }: { message?: string }) {
   const searchParams = useSearchParams();
-  const next = searchParams.get("next") || "/dashboard";
+  const selectedPlan = resolvePostAuthCheckoutPlan(searchParams.get("plan"));
+  const defaultNext = selectedPlan ? `/pricing?checkout=${selectedPlan}` : "/dashboard";
+  const next = sanitizeRelativeRedirect(
+    searchParams.get("next") || searchParams.get("redirect"),
+    defaultNext
+  );
   const router = useRouter();
 
   const [step, setStep] = useState<"form" | "verify_otp">("form");
   const [registeredEmail, setRegisteredEmail] = useState<string>("");
+  const [otpCooldown, setOtpCooldown] = useState<number>(60);
+  const [otpInfoMessage, setOtpInfoMessage] = useState<string | null>(null);
   const [signupError, setSignupError] = useState<string | null>(
     initialMessage && initialMessage !== "check-email" ? initialMessage : null
   );
+  const [signupErrorCode, setSignupErrorCode] = useState<SignupActionResult["code"] | null>(null);
+  const [signupRetrySeconds, setSignupRetrySeconds] = useState<number>(60);
   const [showPassword, setShowPassword] = useState(false);
   const [isGoogleLoading, setIsGoogleLoading] = useState(false);
 
@@ -59,23 +73,34 @@ export function SignupForm({ message: initialMessage }: { message?: string }) {
     register,
     handleSubmit,
     getValues,
+    watch,
     formState: { errors, isSubmitting },
   } = useForm<SignupFormValues>({
     resolver: zodResolver(signupSchema),
   });
 
+  const watchedPassword = watch("password") || "";
+  const passwordStrength = evaluatePasswordStrength(watchedPassword);
+
   const onSubmit = async (data: SignupFormValues) => {
     setSignupError(null);
+    setSignupErrorCode(null);
+    const cleanEmail = data.email.trim().toLowerCase();
     try {
       const formData = new FormData();
       formData.append("full_name", data.full_name);
-      formData.append("email", data.email);
+      formData.append("email", cleanEmail);
       formData.append("password", data.password);
       if (next) formData.append("next", next);
 
       const result = await signup(formData);
 
       if (!result.success) {
+        setRegisteredEmail(result.email || cleanEmail);
+        setSignupErrorCode(result.code || "error");
+        if (result.retryAfterSeconds) {
+          setSignupRetrySeconds(result.retryAfterSeconds);
+        }
         setSignupError(result.message || "Could not complete registration. Please try again.");
         return;
       }
@@ -86,7 +111,9 @@ export function SignupForm({ message: initialMessage }: { message?: string }) {
       }
 
       // Move to 6-digit code verification
-      setRegisteredEmail(result.email || data.email);
+      setRegisteredEmail(result.email || cleanEmail);
+      setOtpCooldown(60);
+      setOtpInfoMessage(null);
       setStep("verify_otp");
     } catch (err: any) {
       setSignupError(err?.message || "An unexpected error occurred during registration. Please try again.");
@@ -126,9 +153,14 @@ export function SignupForm({ message: initialMessage }: { message?: string }) {
       <OtpCodeInput
         email={registeredEmail}
         title="Verify Your Email"
+        initialCooldown={otpCooldown}
+        initialInfoMessage={otpInfoMessage}
         onVerify={handleVerifyOtp}
         onResend={handleResendOtp}
-        onChangeEmail={() => setStep("form")}
+        onChangeEmail={() => {
+          setStep("form");
+          setOtpInfoMessage(null);
+        }}
       />
     );
   }
@@ -136,6 +168,22 @@ export function SignupForm({ message: initialMessage }: { message?: string }) {
   // Step 1: Account Creation Form
   return (
     <form onSubmit={handleSubmit(onSubmit)} className="flex flex-col gap-5">
+      {selectedPlan && (
+        <div className="p-3.5 rounded-2xl bg-blue-50 border border-blue-200/80 flex items-center gap-3">
+          <div className="w-8 h-8 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0">
+            <ShieldCheck className="w-4 h-4" />
+          </div>
+          <div className="min-w-0">
+            <p className="text-[11px] font-black uppercase tracking-wider text-blue-600">
+              Selected Plan: {PLAN_DISPLAY_NAMES[selectedPlan]} (${PLAN_PRICING_MONTHLY_USD[selectedPlan]}/mo)
+            </p>
+            <p className="text-xs font-medium text-slate-600">
+              Create your account below and you&apos;ll continue directly to checkout.
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* Google OAuth Button */}
       <button
         type="button"
@@ -240,14 +288,88 @@ export function SignupForm({ message: initialMessage }: { message?: string }) {
             {showPassword ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
           </button>
         </div>
+        {watchedPassword.length > 0 && (
+          <div className="mt-1 space-y-1">
+            <div className="flex gap-1.5">
+              {[1, 2, 3, 4].map((seg) => (
+                <div
+                  key={seg}
+                  className={`h-1.5 flex-1 rounded-full transition-colors ${
+                    passwordStrength.score >= seg
+                      ? passwordStrength.score === 1
+                        ? "bg-rose-500"
+                        : passwordStrength.score === 2
+                        ? "bg-amber-500"
+                        : passwordStrength.score === 3
+                        ? "bg-blue-500"
+                        : "bg-emerald-500"
+                      : "bg-slate-200"
+                  }`}
+                />
+              ))}
+            </div>
+            <p className="text-[11px] font-bold text-slate-500 ml-1">
+              Password strength: <span className="text-slate-800">{passwordStrength.label}</span>
+              {!passwordStrength.meetsMinimum && ` (${MIN_NEW_PASSWORD_LENGTH}+ chars required)`}
+            </p>
+          </div>
+        )}
         {errors.password && (
           <span className="text-xs font-bold text-rose-500 ml-1">{errors.password.message}</span>
         )}
       </div>
 
       {signupError && (
-        <div className="p-4 rounded-2xl bg-rose-50 border border-rose-100 text-rose-600 text-sm font-bold text-center">
-          {signupError}
+        <div
+          className={`p-4 rounded-2xl border text-sm font-semibold space-y-3 ${
+            signupErrorCode === "user_already_exists"
+              ? "bg-blue-50 border-blue-200 text-blue-900"
+              : signupErrorCode === "email_rate_limit"
+              ? "bg-amber-50 border-amber-200 text-amber-900"
+              : "bg-rose-50 border-rose-100 text-rose-600 text-center font-bold"
+          }`}
+        >
+          <p className={signupErrorCode === "user_already_exists" || signupErrorCode === "email_rate_limit" ? "leading-relaxed" : ""}>
+            {signupError}
+          </p>
+
+          {signupErrorCode === "user_already_exists" && (
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <Link
+                href={`/login?email=${encodeURIComponent(registeredEmail || getValues("email") || "")}`}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-600 text-white text-xs font-bold hover:bg-blue-700 shadow-xs transition-all"
+              >
+                <LogIn className="w-3.5 h-3.5" />
+                <span>Sign In</span>
+              </Link>
+              <Link
+                href={`/forgot-password?email=${encodeURIComponent(registeredEmail || getValues("email") || "")}`}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-blue-200 text-blue-700 text-xs font-bold hover:bg-blue-50 shadow-xs transition-all"
+              >
+                <KeyRound className="w-3.5 h-3.5" />
+                <span>Reset Password</span>
+              </Link>
+            </div>
+          )}
+
+          {signupErrorCode === "email_rate_limit" && (
+            <button
+              type="button"
+              onClick={() => {
+                const emailVal = registeredEmail || getValues("email")?.trim().toLowerCase() || "";
+                setRegisteredEmail(emailVal);
+                setOtpCooldown(signupRetrySeconds);
+                setOtpInfoMessage(`Enter the 6-digit verification code recently sent to ${emailVal}.`);
+                setSignupError(null);
+                setSignupErrorCode(null);
+                setStep("verify_otp");
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-amber-300 text-amber-900 text-xs font-bold hover:bg-amber-100/50 shadow-xs transition-all cursor-pointer"
+            >
+              <ShieldCheck className="w-3.5 h-3.5" />
+              <span>Enter Existing Code</span>
+            </button>
+          )}
         </div>
       )}
 

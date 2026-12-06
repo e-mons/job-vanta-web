@@ -423,7 +423,7 @@ async function runProductionAuditTestSuite() {
   // 11. Approved Model Allowlist & Emergency Feature Flag Controls Audit
   console.log("\n--- 11. Model Allowlist & Feature Flag Controls Audit ---");
   for (const model of APPROVED_GEMINI_MODELS) {
-    assert(["gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash", "gemini-2.0-flash", "gemini-1.5-flash", "gemini-1.5-pro"].includes(model), 
+    assert(["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.5-pro", "gemini-2.0-flash"].includes(model), 
       `Approved model '${model}' is strictly verified on allowlist`
     );
   }
@@ -442,7 +442,9 @@ async function runProductionAuditTestSuite() {
   console.log("===============================================================\n");
 }
 
-runProductionAuditTestSuite().catch((err) => {
-  console.error("Production Audit Test Failed:", err);
-  process.exit(1);
+import { describe, it } from "vitest";
+describe("QA Production Audit Suite", () => {
+  it("passes all production audit checks", async () => {
+    await runProductionAuditTestSuite();
+  });
 });

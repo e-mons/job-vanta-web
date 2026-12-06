@@ -5,11 +5,12 @@ import { Sparkles, ArrowLeft, Bot, Zap, CheckCircle2 } from "lucide-react";
 import Link from "next/link";
 import { toast } from "sonner";
 import { useSubscriptionStore } from "@/store/useSubscription";
+import { PLAN_PRICING_MONTHLY_USD } from "@/config/planCatalog";
 import UpgradeModal from "@/components/shared/UpgradeModal";
 import QAGenerationLoading from "./QAGenerationLoading";
 import QAGenerationError from "./QAGenerationError";
 import QAPreparationHero from "./QAPreparationHero";
-import QAReadinessCard from "./QAReadinessCard";
+import QAReadinessCard, { type RiskFilterValue } from "./QAReadinessCard";
 import QAQuestionCard from "./QAQuestionCard";
 import QAAllQuestionsView from "./QAAllQuestionsView";
 import QAWhatYouSentDrawer from "./QAWhatYouSentDrawer";
@@ -33,6 +34,8 @@ import type {
   QAPracticeAttempt,
   FiveMinuteRefreshPayload,
   NervousModePayload,
+  UserCareerStory,
+  RoundLearningSummary,
 } from "@shared/types/qa";
 
 interface QAPreparationContainerProps {
@@ -43,6 +46,7 @@ export default function QAPreparationContainer({ applicationId }: QAPreparationC
   // Loading & State variables
   const [isLoading, setIsLoading] = useState(true);
   const [isPreparing, setIsPreparing] = useState(false);
+  const [isTransitioningStage, setIsTransitioningStage] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   // Subscription check
@@ -66,6 +70,7 @@ export default function QAPreparationContainer({ applicationId }: QAPreparationC
   const [memory, setMemory] = useState<ApplicationMemory | null>(null);
   const [radar, setRadar] = useState<RiskRadarSummary | null>(null);
   const [journeySummary, setJourneySummary] = useState<StageJourneySummary | null>(null);
+  const [roundLearning, setRoundLearning] = useState<RoundLearningSummary | null>(null);
 
   // Modal payloads
   const [refreshData, setRefreshData] = useState<FiveMinuteRefreshPayload | null>(null);
@@ -88,7 +93,36 @@ export default function QAPreparationContainer({ applicationId }: QAPreparationC
   const [isNervousOpen, setIsNervousOpen] = useState(false);
   const [isStoryBankOpen, setIsStoryBankOpen] = useState(false);
   const [isCheckInOpen, setIsCheckInOpen] = useState(false);
-  const [activeRiskFilter, setActiveRiskFilter] = useState<string>("all");
+  const [activeRiskFilter, setActiveRiskFilter] = useState<RiskFilterValue>("all");
+
+  // Merge complete RiskRadarItem metadata onto question rows so risk_reason, evidence_strength, likelihood, and priority stay live
+  const mergeRadarMetadata = useCallback(
+    (
+      list: (QAQuestion & { answer: QAAnswer | null; riskGroup?: RiskGroupType })[],
+      loadedRadar: RiskRadarSummary | null
+    ) => {
+      if (!loadedRadar) return list;
+      const allItems = [
+        ...(loadedRadar.importantItems || []),
+        ...(loadedRadar.prepareItems || []),
+        ...(loadedRadar.strongItems || []),
+      ];
+      const byId = new Map(allItems.map((item) => [item.questionId, item]));
+      return list.map((q) => {
+        const matched = byId.get(q.id);
+        if (!matched) return { ...q, riskGroup: q.riskGroup || ("prepare" as RiskGroupType) };
+        return {
+          ...q,
+          riskGroup: matched.riskGroup,
+          risk_reason: matched.riskReason || q.risk_reason || null,
+          evidence_strength: matched.evidenceStrength || q.evidence_strength,
+          question_likelihood: matched.questionLikelihood || q.question_likelihood,
+          preparation_priority: matched.preparationPriority || q.preparation_priority,
+        };
+      });
+    },
+    []
+  );
 
   // 1. Fetch Complete Q&A State
   const loadQASystemState = useCallback(async () => {
@@ -110,8 +144,8 @@ export default function QAPreparationContainer({ applicationId }: QAPreparationC
       setStages(data.stages || []);
       const resolvedStage =
         data.activeStage ||
-        (data.stages && data.stages.find((s: any) => s.is_current_stage)) ||
-        (data.stages && data.stages[0]) ||
+        (data.stages && data.stages.find((s: any) => s.is_active === true)) ||
+        (data.stages && data.stages[data.stages.length - 1]) ||
         null;
       setActiveStage(resolvedStage);
 
@@ -128,13 +162,15 @@ export default function QAPreparationContainer({ applicationId }: QAPreparationC
       // Read raw questions from API response (support both questions and questionsWithAnswers keys)
       const rawQuestions = data.questions || data.questionsWithAnswers || [];
 
-      // If workspace is ready, load radar, journey, clarifications, and memory
+      // If workspace is ready, load radar, journey, clarifications, memory, and round learning
       if (data.workspace?.status === "ready" && rawQuestions.length > 0) {
-        const [radarRes, journeyRes, clarRes, memRes] = await Promise.all([
-          fetch(`/api/qa/${applicationId}/radar`),
-          fetch(`/api/qa/${applicationId}/journey`),
+        const stageQuery = resolvedStage?.id ? `?stageId=${encodeURIComponent(resolvedStage.id)}` : "";
+        const [radarRes, journeyRes, clarRes, memRes, learningRes] = await Promise.all([
+          fetch(`/api/qa/${applicationId}/radar${stageQuery}`),
+          fetch(`/api/qa/${applicationId}/journey${stageQuery}`),
           fetch(`/api/qa/${applicationId}/clarifications`),
           fetch(`/api/qa/${applicationId}/memory`),
+          fetch(`/api/qa/interview/${applicationId}/round-learning`),
         ]);
 
         let loadedRadar: RiskRadarSummary | null = null;
@@ -159,21 +195,13 @@ export default function QAPreparationContainer({ applicationId }: QAPreparationC
           setMemory(memData.data);
         }
 
-        // Merge Risk Group metadata onto questions
-        const enrichedQuestions = rawQuestions.map((q: any) => {
-          let riskGroup: RiskGroupType = "prepare";
-          if (loadedRadar) {
-            if (loadedRadar.strongItems?.some((item: any) => item.questionId === q.id)) {
-              riskGroup = "strong";
-            } else if (loadedRadar.importantItems?.some((item: any) => item.questionId === q.id)) {
-              riskGroup = "important";
-            } else if (loadedRadar.prepareItems?.some((item: any) => item.questionId === q.id)) {
-              riskGroup = "prepare";
-            }
-          }
-          return { ...q, riskGroup };
-        });
-        setQuestions(enrichedQuestions);
+        if (learningRes.ok) {
+          const learningData = await learningRes.json();
+          setRoundLearning(learningData.data || null);
+        }
+
+        // Merge full Risk Radar metadata (riskGroup, risk_reason, evidence_strength, question_likelihood, preparation_priority)
+        setQuestions(mergeRadarMetadata(rawQuestions, loadedRadar));
       } else {
         setQuestions(rawQuestions);
       }
@@ -183,7 +211,7 @@ export default function QAPreparationContainer({ applicationId }: QAPreparationC
     } finally {
       setIsLoading(false);
     }
-  }, [applicationId]);
+  }, [applicationId, mergeRadarMetadata]);
 
   useEffect(() => {
     loadQASystemState();
@@ -206,6 +234,10 @@ export default function QAPreparationContainer({ applicationId }: QAPreparationC
 
       if (!res.ok) {
         const errJson = await res.json().catch(() => ({}));
+        if (errJson.code === "PLAN_UPGRADE_REQUIRED" || res.status === 403) {
+          setIsUpgradeModalOpen(true);
+          return;
+        }
         throw new Error(errJson.error || "Failed to generate preparation questions.");
       }
 
@@ -245,8 +277,17 @@ export default function QAPreparationContainer({ applicationId }: QAPreparationC
 
       if (!res.ok) throw new Error("Failed to update review status");
 
-      // Refresh readiness calculation in background
-      const journeyRes = await fetch(`/api/qa/${applicationId}/journey`);
+      // Refresh radar and readiness in background
+      const stageQuery = activeStage?.id ? `?stageId=${encodeURIComponent(activeStage.id)}` : "";
+      const [radarRes, journeyRes] = await Promise.all([
+        fetch(`/api/qa/${applicationId}/radar${stageQuery}`),
+        fetch(`/api/qa/${applicationId}/journey${stageQuery}`),
+      ]);
+      if (radarRes.ok) {
+        const nextRadar = (await radarRes.json()).data;
+        setRadar(nextRadar);
+        setQuestions((prev) => mergeRadarMetadata(prev, nextRadar));
+      }
       if (journeyRes.ok) {
         const journeyData = await journeyRes.json();
         setJourneySummary(journeyData.data);
@@ -294,11 +335,16 @@ export default function QAPreparationContainer({ applicationId }: QAPreparationC
       toast.success("Answer adapted to your background!");
 
       // Refresh radar and journey
+      const stageQuery = activeStage?.id ? `?stageId=${encodeURIComponent(activeStage.id)}` : "";
       const [radarRes, journeyRes] = await Promise.all([
-        fetch(`/api/qa/${applicationId}/radar`),
-        fetch(`/api/qa/${applicationId}/journey`),
+        fetch(`/api/qa/${applicationId}/radar${stageQuery}`),
+        fetch(`/api/qa/${applicationId}/journey${stageQuery}`),
       ]);
-      if (radarRes.ok) setRadar((await radarRes.json()).data);
+      if (radarRes.ok) {
+        const nextRadar = (await radarRes.json()).data;
+        setRadar(nextRadar);
+        setQuestions((prev) => mergeRadarMetadata(prev, nextRadar));
+      }
       if (journeyRes.ok) setJourneySummary((await journeyRes.json()).data);
     } catch (err) {
       console.error("Submit clarification error:", err);
@@ -329,38 +375,103 @@ export default function QAPreparationContainer({ applicationId }: QAPreparationC
       setQuestions((prev) =>
         prev.map((q) => (q.answer?.id === answerId ? { ...q, answer: updated } : q))
       );
-      toast.success(userEditedText ? "Custom answer saved!" : "Answer reset to AI default");
+      if (updated?.truth_status === "conflict") {
+        toast.warning(
+          "Saved, but Truth Lock flagged a contradiction with your submitted application snapshot."
+        );
+      } else {
+        toast.success(userEditedText ? "Custom answer saved!" : "Answer reset to AI default");
+      }
+
+      // Sync Risk Radar & Readiness since edited answers can introduce or clear Truth Lock conflicts
+      const stageQuery = activeStage?.id ? `?stageId=${encodeURIComponent(activeStage.id)}` : "";
+      const [radarRes, journeyRes] = await Promise.all([
+        fetch(`/api/qa/${applicationId}/radar${stageQuery}`),
+        fetch(`/api/qa/${applicationId}/journey${stageQuery}`),
+      ]);
+      if (radarRes.ok) {
+        const nextRadar = (await radarRes.json()).data;
+        setRadar(nextRadar);
+        setQuestions((prev) => mergeRadarMetadata(prev, nextRadar));
+      }
+      if (journeyRes.ok) {
+        setJourneySummary((await journeyRes.json()).data);
+      }
     } catch (err) {
       console.error("Update answer error:", err);
       toast.error("Failed to update answer");
     }
   };
 
-  // 6. 5-Minute Refresh Modal Opener
-  const handleOpenRefresh = async () => {
+  // 5b. Multi-Stage Journey Switcher
+  const handleSelectStage = async (targetStageType: QAStage["stage_type"]) => {
+    if (isTransitioningStage || targetStageType === activeStage?.stage_type) return;
+    setIsTransitioningStage(true);
     try {
-      const res = await fetch(`/api/qa/${applicationId}/refresh`);
-      if (res.ok) {
-        const json = await res.json();
-        setRefreshData(json.data);
-        setIsRefreshOpen(true);
+      const res = await fetch("/api/qa/stage/transition", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          applicationId,
+          targetStageType,
+        }),
+      });
+
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (json.code === "PLAN_UPGRADE_REQUIRED" || res.status === 403) {
+          setIsUpgradeModalOpen(true);
+          return;
+        }
+        throw new Error(json.error || "Failed to switch interview stage.");
       }
-    } catch (err) {
-      console.error("Refresh modal fetch error:", err);
+
+      setCurrentQuestionIndex(0);
+      if (json.data?.summary) {
+        setJourneySummary(json.data.summary);
+      }
+      toast.success(json.data?.diff?.message || "Switched interview preparation stage!");
+      await loadQASystemState();
+    } catch (err: any) {
+      toast.error(err?.message || "Could not switch interview stage.");
+    } finally {
+      setIsTransitioningStage(false);
     }
   };
 
-  // 7. Nervous Mode Modal Opener
+  // 6. 5-Minute Refresh Modal Opener (scoped to active stage)
+  const handleOpenRefresh = async () => {
+    try {
+      const stageQuery = activeStage?.id ? `?stageId=${encodeURIComponent(activeStage.id)}` : "";
+      const res = await fetch(`/api/qa/${applicationId}/refresh${stageQuery}`);
+      if (!res.ok) {
+        const errJson = await res.json().catch(() => ({}));
+        throw new Error(errJson.error || "Could not load 5-Minute Refresh briefing.");
+      }
+      const json = await res.json();
+      setRefreshData(json.data);
+      setIsRefreshOpen(true);
+    } catch (err: any) {
+      console.error("Refresh modal fetch error:", err);
+      toast.error(err?.message || "Could not load 5-Minute Refresh briefing.");
+    }
+  };
+
+  // 7. Nervous Mode Modal Opener (scoped to active stage)
   const handleOpenNervous = async () => {
     try {
-      const res = await fetch(`/api/qa/${applicationId}/nervous`);
-      if (res.ok) {
-        const json = await res.json();
-        setNervousData(json.data);
-        setIsNervousOpen(true);
+      const stageQuery = activeStage?.id ? `?stageId=${encodeURIComponent(activeStage.id)}` : "";
+      const res = await fetch(`/api/qa/${applicationId}/nervous${stageQuery}`);
+      if (!res.ok) {
+        const errJson = await res.json().catch(() => ({}));
+        throw new Error(errJson.error || "Could not load calm briefing.");
       }
-    } catch (err) {
+      const json = await res.json();
+      setNervousData(json.data);
+      setIsNervousOpen(true);
+    } catch (err: any) {
       console.error("Nervous modal fetch error:", err);
+      toast.error(err?.message || "Could not load calm briefing.");
     }
   };
 
@@ -375,16 +486,48 @@ export default function QAPreparationContainer({ applicationId }: QAPreparationC
 
       toast.success("Great job! Practice completed and marked ready.");
 
-      // Refresh journey
-      const journeyRes = await fetch(`/api/qa/${applicationId}/journey`);
+      // Refresh both radar and journey so Risk Radar & Readiness stay live
+      const stageQuery = activeStage?.id ? `?stageId=${encodeURIComponent(activeStage.id)}` : "";
+      const [radarRes, journeyRes] = await Promise.all([
+        fetch(`/api/qa/${applicationId}/radar${stageQuery}`),
+        fetch(`/api/qa/${applicationId}/journey${stageQuery}`),
+      ]);
+      if (radarRes.ok) {
+        const nextRadar = (await radarRes.json()).data;
+        setRadar(nextRadar);
+        setQuestions((prev) => mergeRadarMetadata(prev, nextRadar));
+      }
       if (journeyRes.ok) {
         setJourneySummary((await journeyRes.json()).data);
       }
     }
   };
 
+  // Apply a Career Story (STAR) into the active question's answer and track usage
+  const handleApplyStory = async (story: UserCareerStory) => {
+    const safeIdx = Math.min(Math.max(0, currentQuestionIndex), Math.max(0, questions.length - 1));
+    const targetQ = questions[safeIdx] || questions[0];
+    if (!targetQ?.answer?.id) {
+      toast.error("Select a prepared question first to apply this story.");
+      return;
+    }
+
+    const adaptedAnswer = `During my experience with ${story.title}:\n\n${story.situation}\n\n${story.action}\n\nAs a result, ${story.result}`;
+    await handleUpdateAnswer(targetQ.answer.id, adaptedAnswer, "custom");
+
+    fetch(`/api/qa/stories/${story.id}/use`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        applicationId,
+        questionId: targetQ.id,
+        stageId: activeStage?.id || null,
+      }),
+    }).catch(() => {});
+  };
+
   // Handle Risk Filter click
-  const handleFilterGroup = (group: string) => {
+  const handleFilterGroup = (group: RiskFilterValue) => {
     setActiveRiskFilter(group);
     if (group !== "all") {
       setViewMode("all");
@@ -433,7 +576,7 @@ export default function QAPreparationContainer({ applicationId }: QAPreparationC
           </h1>
 
           <p className="text-slate-300 text-sm leading-relaxed max-w-xl mx-auto">
-            You have used your 1 Free Interview Practice Session included with the Starter plan ($0). Upgrade to <strong className="text-white">Job Hunter Pro ($19/mo)</strong> or <strong className="text-white">Career Accelerator ($49/mo)</strong> to practice likely questions, examine verified talking points, and rehearse with audio coaching across all applications.
+            You have used your 1 Free Interview Practice Session included with the Starter plan ($0). Upgrade to <strong className="text-white">Job Hunter Pro (${PLAN_PRICING_MONTHLY_USD.pro}/mo)</strong> or <strong className="text-white">Career Accelerator (${PLAN_PRICING_MONTHLY_USD.unlimited}/mo)</strong> to practice likely questions, examine verified talking points, and rehearse with audio coaching across all applications.
           </p>
 
           <div className="pt-2 flex flex-col sm:flex-row items-center justify-center gap-3">
@@ -442,11 +585,11 @@ export default function QAPreparationContainer({ applicationId }: QAPreparationC
               className="w-full sm:w-auto px-7 py-3.5 rounded-2xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white font-black text-xs shadow-lg shadow-blue-600/25 transition-all active:scale-95 flex items-center justify-center gap-2 cursor-pointer"
             >
               <Zap className="w-4 h-4" />
-              <span>Upgrade to Job Hunter Pro ($19/mo)</span>
+              <span>Upgrade to Job Hunter Pro (${PLAN_PRICING_MONTHLY_USD.pro}/mo)</span>
             </button>
 
             <Link
-              href="/jobs/history"
+              href="/applications"
               className="w-full sm:w-auto px-5 py-3.5 rounded-2xl bg-white/10 hover:bg-white/15 text-white font-bold text-xs transition-all text-center border border-white/10"
             >
               Return to Applications
@@ -459,7 +602,7 @@ export default function QAPreparationContainer({ applicationId }: QAPreparationC
           onClose={() => setIsUpgradeModalOpen(false)}
           targetTier="pro"
           featureContext="prepare_me"
-          reason="The Prepare Me feature (Job-Specific AI Questions & Answers) is available on Job Hunter Pro ($19/mo) and Career Accelerator ($49/mo) plans. Upgrade to continue."
+          reason={`The Prepare Me feature (Job-Specific AI Questions & Answers) is available on Job Hunter Pro ($${PLAN_PRICING_MONTHLY_USD.pro}/mo) and Career Accelerator ($${PLAN_PRICING_MONTHLY_USD.unlimited}/mo) plans. Upgrade to continue.`}
         />
       </div>
     );
@@ -482,7 +625,7 @@ export default function QAPreparationContainer({ applicationId }: QAPreparationC
       <div className="max-w-3xl mx-auto py-10 px-4">
         <div className="bg-white rounded-3xl border border-slate-200/80 p-6 sm:p-10 shadow-sm text-center space-y-6">
           <Link
-            href="/jobs/history"
+            href="/applications"
             className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-400 hover:text-blue-600 transition-colors"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
@@ -540,6 +683,9 @@ export default function QAPreparationContainer({ applicationId }: QAPreparationC
   const reviewedIndices = questions
     .map((q, idx) => (q.is_reviewed ? idx : -1))
     .filter((idx) => idx !== -1);
+  const importantIndices = questions
+    .map((q, idx) => (q.riskGroup === "important" ? idx : -1))
+    .filter((idx) => idx !== -1);
 
   return (
     <div className="max-w-4xl mx-auto space-y-5 pb-16">
@@ -552,24 +698,27 @@ export default function QAPreparationContainer({ applicationId }: QAPreparationC
             </div>
             <div>
               <p className="text-xs font-black text-white">Free Interview Prep Trial Active</p>
-              <p className="text-[11px] text-slate-300">1 Full Practice Session included with Starter ($0). Upgrade to Job Hunter Pro ($19/mo) for unlimited prep on all applications.</p>
+              <p className="text-[11px] text-slate-300">1 Full Practice Session included with Starter ($0). Upgrade to Job Hunter Pro (${PLAN_PRICING_MONTHLY_USD.pro}/mo) for unlimited prep on all applications.</p>
             </div>
           </div>
           <button
             onClick={() => setIsUpgradeModalOpen(true)}
             className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-black text-xs shrink-0 transition-all shadow-md shadow-blue-600/20 cursor-pointer"
           >
-            Upgrade ($19/mo)
+            Upgrade (${PLAN_PRICING_MONTHLY_USD.pro}/mo)
           </button>
         </div>
       )}
 
-      {/* 1. Distraction-Free Header with Consolidated Toolkit Dropdown */}
+      {/* 1. Distraction-Free Header with Multi-Stage Journey & Toolkit Dropdown */}
       <QAPreparationHero
         jobTitle={applicationMeta.title}
         companyName={applicationMeta.company}
         location={applicationMeta.location}
         activeStageType={activeStage?.stage_type || "application"}
+        preparedStageTypes={stages.map((s) => s.stage_type)}
+        onSelectStage={handleSelectStage}
+        isTransitioningStage={isTransitioningStage}
         onOpenWhatYouSent={() => setIsWhatYouSentOpen(true)}
         onRefreshPreparation={() => handlePrepareMe(true)}
         onOpenRefresh={handleOpenRefresh}
@@ -580,7 +729,7 @@ export default function QAPreparationContainer({ applicationId }: QAPreparationC
         recentDiff={journeySummary?.recentDiff}
       />
 
-      {/* 2. Compact Progress & Question Stepper Bar */}
+      {/* 2. Compact Progress, Question Stepper & Risk Radar Priority Bar */}
       <QAReadinessCard
         readiness={readinessData}
         radar={radar}
@@ -592,10 +741,64 @@ export default function QAPreparationContainer({ applicationId }: QAPreparationC
           setCurrentQuestionIndex(idx);
           setViewMode("single");
         }}
+        onSelectQuestionById={(questionId) => {
+          const foundIdx = questions.findIndex((q) => q.id === questionId);
+          if (foundIdx !== -1) {
+            setCurrentQuestionIndex(foundIdx);
+            setViewMode("single");
+          }
+        }}
         reviewedIndices={reviewedIndices}
+        importantIndices={importantIndices}
         viewMode={viewMode}
         onToggleViewMode={setViewMode}
       />
+
+      {/* 2b. Previous Round Learning Insights Banner (closes Post-Interview Learning Loop) */}
+      {roundLearning && (roundLearning.actualQuestions.length > 0 || roundLearning.feeling) && (
+        <div className="p-4 sm:p-5 rounded-3xl bg-gradient-to-r from-indigo-50/90 to-blue-50/70 border border-indigo-200/80 space-y-2.5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[10px] font-black uppercase tracking-widest px-2.5 py-0.5 rounded-full bg-indigo-600 text-white">
+                Round Learning Active
+              </span>
+              <span className="text-xs font-extrabold text-slate-900">
+                {roundLearning.previousRoundTitle}
+                {roundLearning.feeling ? ` • Felt ${roundLearning.feeling}` : ""}
+              </span>
+              <span className="text-xs text-slate-500 font-semibold">
+                ({roundLearning.actualQuestions.length} real question
+                {roundLearning.actualQuestions.length === 1 ? "" : "s"} logged)
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => handlePrepareMe(true)}
+                disabled={isPreparing}
+                className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold transition-colors disabled:opacity-50 cursor-pointer"
+              >
+                Regenerate Using Learnings
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsCheckInOpen(true)}
+                className="px-3 py-1.5 rounded-xl bg-white hover:bg-indigo-50 text-indigo-700 border border-indigo-200 text-[11px] font-bold transition-colors cursor-pointer"
+              >
+                Log Another Round
+              </button>
+            </div>
+          </div>
+
+          {roundLearning.struggledTopics.length > 0 && (
+            <p className="text-xs text-rose-900 bg-rose-50/80 border border-rose-200/70 rounded-xl px-3 py-2 font-medium">
+              <strong className="font-bold">Focus Deeper Next Round: </strong>
+              {roundLearning.struggledTopics.slice(0, 2).join(" • ")}
+            </p>
+          )}
+        </div>
+      )}
 
       {/* 3. Question Preparation View (Focus Mode 1-by-1 vs List View) */}
       {viewMode === "single" && currentQuestion ? (
@@ -621,6 +824,7 @@ export default function QAPreparationContainer({ applicationId }: QAPreparationC
           onStartPractice={() => setIsPracticeOpen(true)}
           applicationId={applicationId}
           onOpenStoryBank={() => setIsStoryBankOpen(true)}
+          onApplyStory={handleApplyStory}
           onSaveAsStory={async (answerText) => {
             try {
               const qText = currentQuestion.question_text || (currentQuestion as any).questionText || "Career Example";
@@ -646,6 +850,8 @@ export default function QAPreparationContainer({ applicationId }: QAPreparationC
       ) : (
         <QAAllQuestionsView
           questions={questions}
+          activeFilter={activeRiskFilter}
+          onChangeFilter={setActiveRiskFilter}
           onSelectQuestion={(idx) => {
             setCurrentQuestionIndex(idx);
             setViewMode("single");
@@ -679,6 +885,13 @@ export default function QAPreparationContainer({ applicationId }: QAPreparationC
         isOpen={isRefreshOpen}
         onClose={() => setIsRefreshOpen(false)}
         data={refreshData}
+        onSelectQuestionById={(questionId) => {
+          const foundIdx = questions.findIndex((q) => q.id === questionId);
+          if (foundIdx !== -1) {
+            setCurrentQuestionIndex(foundIdx);
+            setViewMode("single");
+          }
+        }}
       />
 
       {/* "I'm Nervous" Minimal Modal */}
@@ -686,13 +899,23 @@ export default function QAPreparationContainer({ applicationId }: QAPreparationC
         isOpen={isNervousOpen}
         onClose={() => setIsNervousOpen(false)}
         data={nervousData}
-        onStartPractice={() => setIsPracticeOpen(true)}
+        onStartPractice={(questionId) => {
+          if (questionId) {
+            const foundIdx = questions.findIndex((q) => q.id === questionId);
+            if (foundIdx !== -1) {
+              setCurrentQuestionIndex(foundIdx);
+              setViewMode("single");
+            }
+          }
+          setIsPracticeOpen(true);
+        }}
       />
 
       {/* "Career Story Bank" Modal */}
       <QACareerStoryBankModal
         isOpen={isStoryBankOpen}
         onClose={() => setIsStoryBankOpen(false)}
+        onSelectStory={handleApplyStory}
       />
 
       {/* "Post-Interview Check-In" Modal */}
@@ -701,7 +924,17 @@ export default function QAPreparationContainer({ applicationId }: QAPreparationC
         onClose={() => setIsCheckInOpen(false)}
         applicationId={applicationId}
         stageId={activeStage?.id}
+        roundLearning={roundLearning}
         onComplete={() => loadQASystemState()}
+      />
+
+      {/* Upgrade Modal (also accessible from active trial banner & stage transition 403) */}
+      <UpgradeModal
+        isOpen={isUpgradeModalOpen}
+        onClose={() => setIsUpgradeModalOpen(false)}
+        targetTier="pro"
+        featureContext="prepare_me"
+        reason={`Unlock unlimited AI Interview Prep across all applications on Job Hunter Pro ($${PLAN_PRICING_MONTHLY_USD.pro}/mo) or Career Accelerator ($${PLAN_PRICING_MONTHLY_USD.unlimited}/mo).`}
       />
     </div>
   );

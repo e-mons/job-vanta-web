@@ -1,25 +1,39 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
-import { 
-  Users, 
-  UserPlus, 
-  ShieldCheck, 
-  CheckCircle2, 
-  XCircle, 
-  Copy, 
-  Check, 
-  AlertCircle, 
+import React, { useState, useEffect, useCallback } from "react";
+import {
+  Users,
+  UserPlus,
+  CheckCircle2,
+  Copy,
+  Check,
+  AlertCircle,
   X,
   Mail,
   User,
-  Key
 } from "lucide-react";
+import { toast } from "sonner";
 import type { SupportStaffProfile, AdminRole } from "@shared/types";
+
+const ROLE_LABELS: Record<AdminRole, string> = {
+  super_admin: "Super Admin",
+  platform_admin: "Platform Admin",
+  support_manager: "Support Manager",
+  support_lead: "Support Lead",
+  support_agent: "Support Agent",
+  ai_ops: "AI Operations",
+  readonly_analyst: "Read-Only Analyst",
+};
 
 export default function AdminStaffPage() {
   const [staffList, setStaffList] = useState<SupportStaffProfile[]>([]);
   const [loading, setLoading] = useState(true);
+  const [currentAdmin, setCurrentAdmin] = useState<{
+    userId: string;
+    role: AdminRole;
+    assignableRoles: AdminRole[];
+  } | null>(null);
+
   const [isInviteOpen, setIsInviteOpen] = useState(false);
   const [inviting, setInviting] = useState(false);
   const [inviteError, setInviteError] = useState<string | null>(null);
@@ -29,29 +43,58 @@ export default function AdminStaffPage() {
     tempPassword: string;
   } | null>(null);
   const [copied, setCopied] = useState(false);
+  const [updatingId, setUpdatingId] = useState<string | null>(null);
 
   // Form state
   const [nameInput, setNameInput] = useState("");
   const [emailInput, setEmailInput] = useState("");
   const [roleInput, setRoleInput] = useState<AdminRole>("support_agent");
 
-  const fetchStaff = async () => {
+  const fetchStaff = useCallback(async () => {
     try {
       const res = await fetch("/api/admin/staff");
       const data = await res.json();
-      if (data.success) {
-        setStaffList(data.staff || []);
+      if (!res.ok || !data.success) {
+        toast.error(data.error || "Failed to load staff roster");
+        return;
+      }
+      setStaffList(data.staff || []);
+      if (data.currentAdmin) {
+        setCurrentAdmin(data.currentAdmin);
+        if (
+          data.currentAdmin.assignableRoles?.length > 0 &&
+          !data.currentAdmin.assignableRoles.includes(roleInput)
+        ) {
+          setRoleInput(data.currentAdmin.assignableRoles[0]);
+        }
       }
     } catch (err) {
       console.error("Failed to load staff list:", err);
+      toast.error("Failed to load staff roster");
     } finally {
       setLoading(false);
     }
-  };
+  }, [roleInput]);
 
   useEffect(() => {
     fetchStaff();
-  }, []);
+  }, [fetchStaff]);
+
+  const canInvite = Boolean(currentAdmin && currentAdmin.assignableRoles.length > 0);
+
+  const canModifyRow = (staff: SupportStaffProfile): boolean => {
+    if (!currentAdmin || currentAdmin.assignableRoles.length === 0) return false;
+    if (staff.id === currentAdmin.userId) return false;
+    if (staff.role === "super_admin") return false;
+    if (
+      currentAdmin.role === "support_manager" &&
+      staff.role !== "support_agent" &&
+      staff.role !== "support_lead"
+    ) {
+      return false;
+    }
+    return true;
+  };
 
   const handleInvite = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -75,14 +118,14 @@ export default function AdminStaffPage() {
       }
 
       setCreatedCredentials({
-        email: emailInput.trim(),
+        email: emailInput.trim().toLowerCase(),
         displayName: nameInput.trim(),
         tempPassword: data.temporaryPassword,
       });
 
-      // Clear form & refresh
       setNameInput("");
       setEmailInput("");
+      toast.success("Staff member invited and audit logged.");
       fetchStaff();
     } catch (err: any) {
       setInviteError(err.message || "Failed to invite staff member");
@@ -92,6 +135,7 @@ export default function AdminStaffPage() {
   };
 
   const handleToggleActive = async (staffId: string, currentActive: boolean) => {
+    setUpdatingId(staffId);
     try {
       const res = await fetch("/api/admin/staff", {
         method: "PATCH",
@@ -101,17 +145,52 @@ export default function AdminStaffPage() {
           isActive: !currentActive,
         }),
       });
-      if (res.ok) {
-        fetchStaff();
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        toast.error(data.error || "Failed to update staff status");
+        return;
       }
-    } catch (err) {
-      console.error("Failed to update staff status:", err);
+      toast.success(
+        currentActive
+          ? "Staff member deactivated and locked out."
+          : "Staff member reactivated."
+      );
+      await fetchStaff();
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to update staff status");
+    } finally {
+      setUpdatingId(null);
+    }
+  };
+
+  const handleRoleChange = async (staffId: string, nextRole: AdminRole) => {
+    setUpdatingId(staffId);
+    try {
+      const res = await fetch("/api/admin/staff", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          staffId,
+          role: nextRole,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        toast.error(data.error || "Failed to update role");
+        return;
+      }
+      toast.success(`Role updated to ${ROLE_LABELS[nextRole]}.`);
+      await fetchStaff();
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to update role");
+    } finally {
+      setUpdatingId(null);
     }
   };
 
   const handleCopyCredentials = () => {
     if (!createdCredentials) return;
-    const text = `JobVanta Staff Onboarding Credentials:\nPortal: ${window.location.origin}/admin/login\nEmail: ${createdCredentials.email}\nTemporary Password: ${createdCredentials.tempPassword}\n\nPlease change your password upon logging in.`;
+    const text = `JobVanta Staff Onboarding Credentials:\nPortal: ${window.location.origin}/admin/login\nEmail: ${createdCredentials.email}\nTemporary Password: ${createdCredentials.tempPassword}\n\nPlease change your password immediately after signing in.`;
     navigator.clipboard.writeText(text);
     setCopied(true);
     setTimeout(() => setCopied(false), 3000);
@@ -127,24 +206,28 @@ export default function AdminStaffPage() {
           </div>
           <div>
             <h2 className="text-xl font-black tracking-tight text-slate-900">
-              Staff & Operations Roster
+              Staff &amp; Operations Roster
             </h2>
             <p className="text-xs text-slate-500 font-medium">
-              Manage support agents, leads, and operational permissions.
+              Manage support agents, leads, and least-privilege operational permissions.
             </p>
           </div>
         </div>
 
-        <button
-          onClick={() => {
-            setCreatedCredentials(null);
-            setIsInviteOpen(true);
-          }}
-          className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs shadow-md shadow-blue-500/20 cursor-pointer transition-all flex items-center gap-2"
-        >
-          <UserPlus className="w-4 h-4" />
-          <span>Invite New Staff Member</span>
-        </button>
+        {canInvite && (
+          <button
+            type="button"
+            onClick={() => {
+              setCreatedCredentials(null);
+              setInviteError(null);
+              setIsInviteOpen(true);
+            }}
+            className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs shadow-md shadow-blue-500/20 cursor-pointer transition-all flex items-center gap-2"
+          >
+            <UserPlus className="w-4 h-4" />
+            <span>Invite New Staff Member</span>
+          </button>
+        )}
       </div>
 
       {/* Staff Table */}
@@ -155,7 +238,7 @@ export default function AdminStaffPage() {
               <tr className="border-b border-slate-100 bg-slate-50/50 text-[11px] font-black uppercase tracking-wider text-slate-400">
                 <th className="py-3.5 px-6">Staff Member</th>
                 <th className="py-3.5 px-6">Assigned Role</th>
-                <th className="py-3.5 px-6">Presence & State</th>
+                <th className="py-3.5 px-6">Presence &amp; State</th>
                 <th className="py-3.5 px-6">Active Tickets</th>
                 <th className="py-3.5 px-6 text-right">Actions</th>
               </tr>
@@ -175,72 +258,111 @@ export default function AdminStaffPage() {
                   </td>
                 </tr>
               ) : (
-                staffList.map((staff) => (
-                  <tr key={staff.id} className="hover:bg-slate-50/60 transition-colors">
-                    <td className="py-4 px-6">
-                      <div className="flex items-center gap-3">
-                        <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-blue-600 to-indigo-600 text-white flex items-center justify-center font-bold text-xs uppercase shadow-sm">
-                          {staff.display_name?.[0] || "S"}
+                staffList.map((staff) => {
+                  const manageable = canModifyRow(staff);
+                  const isSelf = currentAdmin?.userId === staff.id;
+                  return (
+                    <tr key={staff.id} className="hover:bg-slate-50/60 transition-colors">
+                      <td className="py-4 px-6">
+                        <div className="flex items-center gap-3">
+                          <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-blue-600 to-indigo-600 text-white flex items-center justify-center font-bold text-xs uppercase shadow-sm">
+                            {staff.display_name?.[0] || "S"}
+                          </div>
+                          <div>
+                            <p className="font-bold text-slate-900 flex items-center gap-1.5">
+                              <span>{staff.display_name}</span>
+                              {isSelf && (
+                                <span className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-600 text-[9px] font-black uppercase">
+                                  You
+                                </span>
+                              )}
+                            </p>
+                            <p className="text-[11px] text-slate-400">{staff.email}</p>
+                          </div>
                         </div>
-                        <div>
-                          <p className="font-bold text-slate-900">{staff.display_name}</p>
-                          <p className="text-[11px] text-slate-400">{staff.email}</p>
+                      </td>
+
+                      <td className="py-4 px-6">
+                        {manageable && currentAdmin ? (
+                          <select
+                            value={staff.role}
+                            disabled={updatingId === staff.id}
+                            onChange={(e) =>
+                              handleRoleChange(staff.id, e.target.value as AdminRole)
+                            }
+                            className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-[11px] font-bold text-slate-700 focus:outline-none focus:border-blue-500 cursor-pointer disabled:opacity-50"
+                          >
+                            {currentAdmin.assignableRoles.map((r) => (
+                              <option key={r} value={r}>
+                                {ROLE_LABELS[r] || r}
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          <span
+                            className={`px-2.5 py-1 rounded-lg text-[10px] font-bold uppercase tracking-wider ${
+                              staff.role === "super_admin"
+                                ? "bg-purple-50 text-purple-700 border border-purple-200"
+                                : staff.role === "support_lead" || staff.role === "support_manager"
+                                ? "bg-blue-50 text-blue-700 border border-blue-200"
+                                : "bg-slate-100 text-slate-700"
+                            }`}
+                          >
+                            {ROLE_LABELS[staff.role as AdminRole] ||
+                              staff.role?.replace(/_/g, " ")}
+                          </span>
+                        )}
+                      </td>
+
+                      <td className="py-4 px-6">
+                        <div className="flex items-center gap-2">
+                          <span
+                            className={`w-2 h-2 rounded-full ${
+                              staff.is_active
+                                ? staff.is_online
+                                  ? "bg-emerald-500 animate-pulse"
+                                  : "bg-slate-300"
+                                : "bg-red-400"
+                            }`}
+                          />
+                          <span className="font-semibold text-slate-700">
+                            {staff.is_active
+                              ? staff.is_online
+                                ? "Online Now"
+                                : "Offline"
+                              : "Deactivated"}
+                          </span>
                         </div>
-                      </div>
-                    </td>
+                      </td>
 
-                    <td className="py-4 px-6">
-                      <span className={`px-2.5 py-1 rounded-lg text-[10px] font-bold uppercase tracking-wider ${
-                        staff.role === "super_admin"
-                          ? "bg-purple-50 text-purple-700 border border-purple-200"
-                          : staff.role === "support_lead"
-                          ? "bg-blue-50 text-blue-700 border border-blue-200"
-                          : "bg-slate-100 text-slate-700"
-                      }`}>
-                        {staff.role?.replace("_", " ")}
-                      </span>
-                    </td>
-
-                    <td className="py-4 px-6">
-                      <div className="flex items-center gap-2">
-                        <span className={`w-2 h-2 rounded-full ${
-                          staff.is_active
-                            ? (staff.is_online ? "bg-emerald-500 animate-pulse" : "bg-slate-300")
-                            : "bg-red-400"
-                        }`} />
-                        <span className="font-semibold text-slate-700">
-                          {staff.is_active 
-                            ? (staff.is_online ? "Online Now" : "Offline") 
-                            : "Disabled"}
+                      <td className="py-4 px-6">
+                        <span className="font-bold text-slate-900">
+                          {staff.active_tickets_count || 0}
                         </span>
-                      </div>
-                    </td>
+                        <span className="text-slate-400 text-[11px] ml-1">
+                          / {staff.max_concurrent_tickets} max
+                        </span>
+                      </td>
 
-                    <td className="py-4 px-6">
-                      <span className="font-bold text-slate-900">
-                        {staff.active_tickets_count || 0}
-                      </span>
-                      <span className="text-slate-400 text-[11px] ml-1">
-                        / {staff.max_concurrent_tickets} max
-                      </span>
-                    </td>
-
-                    <td className="py-4 px-6 text-right">
-                      {staff.role !== "super_admin" && (
-                        <button
-                          onClick={() => handleToggleActive(staff.id, staff.is_active)}
-                          className={`px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                            staff.is_active
-                              ? "text-red-600 hover:bg-red-50"
-                              : "text-emerald-600 hover:bg-emerald-50"
-                          }`}
-                        >
-                          {staff.is_active ? "Deactivate" : "Activate"}
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                ))
+                      <td className="py-4 px-6 text-right">
+                        {manageable && (
+                          <button
+                            type="button"
+                            disabled={updatingId === staff.id}
+                            onClick={() => handleToggleActive(staff.id, staff.is_active)}
+                            className={`px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer disabled:opacity-50 ${
+                              staff.is_active
+                                ? "text-red-600 hover:bg-red-50"
+                                : "text-emerald-600 hover:bg-emerald-50"
+                            }`}
+                          >
+                            {staff.is_active ? "Deactivate" : "Reactivate"}
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
@@ -248,10 +370,11 @@ export default function AdminStaffPage() {
       </div>
 
       {/* Invite Modal */}
-      {isInviteOpen && (
+      {isInviteOpen && canInvite && currentAdmin && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-white rounded-3xl border border-slate-200 shadow-2xl max-w-md w-full p-6 relative animate-in fade-in zoom-in-95 duration-150">
             <button
+              type="button"
               onClick={() => setIsInviteOpen(false)}
               className="absolute top-5 right-5 p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
             >
@@ -264,7 +387,9 @@ export default function AdminStaffPage() {
               </div>
               <div>
                 <h3 className="text-base font-black text-slate-900">Invite Staff Member</h3>
-                <p className="text-xs text-slate-500">Provide portal access for support and operations.</p>
+                <p className="text-xs text-slate-500">
+                  Generates a segregated staff account with a 16-character cryptographic password.
+                </p>
               </div>
             </div>
 
@@ -276,17 +401,26 @@ export default function AdminStaffPage() {
                     <span>Staff Account Created!</span>
                   </div>
                   <p className="text-xs">
-                    Please provide these login credentials to <strong>{createdCredentials.displayName}</strong>:
+                    Share these one-time onboarding credentials securely with{" "}
+                    <strong>{createdCredentials.displayName}</strong>:
                   </p>
-                  <div className="p-3 bg-white rounded-xl border border-emerald-200/80 font-mono text-xs space-y-1">
-                    <p><span className="text-slate-400">Portal:</span> /admin/login</p>
-                    <p><span className="text-slate-400">Email:</span> {createdCredentials.email}</p>
-                    <p><span className="text-slate-400">Password:</span> {createdCredentials.tempPassword}</p>
+                  <div className="p-3 bg-white rounded-xl border border-emerald-200/80 font-mono text-xs space-y-1 break-all">
+                    <p>
+                      <span className="text-slate-400">Portal:</span> /admin/login
+                    </p>
+                    <p>
+                      <span className="text-slate-400">Email:</span> {createdCredentials.email}
+                    </p>
+                    <p>
+                      <span className="text-slate-400">Password:</span>{" "}
+                      {createdCredentials.tempPassword}
+                    </p>
                   </div>
                 </div>
 
                 <div className="flex gap-2">
                   <button
+                    type="button"
                     onClick={handleCopyCredentials}
                     className="flex-1 h-11 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs flex items-center justify-center gap-2 cursor-pointer transition-all shadow-md shadow-blue-500/20"
                   >
@@ -294,6 +428,7 @@ export default function AdminStaffPage() {
                     <span>{copied ? "Copied to Clipboard!" : "Copy Credentials"}</span>
                   </button>
                   <button
+                    type="button"
                     onClick={() => {
                       setCreatedCredentials(null);
                       setIsInviteOpen(false);
@@ -332,14 +467,14 @@ export default function AdminStaffPage() {
 
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Staff Email Address
+                    Dedicated Staff Email Address
                   </label>
                   <div className="relative">
                     <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                     <input
                       type="email"
                       required
-                      placeholder="sarah@jobvanta.com"
+                      placeholder="sarah@jobvanta.ai"
                       value={emailInput}
                       onChange={(e) => setEmailInput(e.target.value)}
                       className="w-full h-11 bg-slate-50 border border-slate-200 rounded-xl pl-10 pr-4 text-xs font-bold text-slate-800 placeholder-slate-400 focus:outline-none focus:border-blue-500"
@@ -356,9 +491,11 @@ export default function AdminStaffPage() {
                     onChange={(e) => setRoleInput(e.target.value as AdminRole)}
                     className="w-full h-11 bg-slate-50 border border-slate-200 rounded-xl px-3 text-xs font-bold text-slate-800 focus:outline-none focus:border-blue-500 cursor-pointer"
                   >
-                    <option value="support_agent">Support Agent (Handle assigned tickets)</option>
-                    <option value="support_lead">Support Lead (Triage, team coordination)</option>
-                    <option value="support_manager">Support Manager (Full staff management)</option>
+                    {currentAdmin.assignableRoles.map((r) => (
+                      <option key={r} value={r}>
+                        {ROLE_LABELS[r] || r}
+                      </option>
+                    ))}
                   </select>
                 </div>
 

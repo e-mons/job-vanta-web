@@ -9,6 +9,7 @@ import { useResumeStore } from '@/store/useResumeStore';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Menu, X, ChevronRight, User, LogOut, LayoutDashboard, Search, FileText, Star, Briefcase } from 'lucide-react';
 import { useSubscriptionStore } from '@/store/useSubscription';
+import { getPlanDisplayName } from '@/config/planCatalog';
 
 import { toast } from 'sonner';
 
@@ -26,7 +27,9 @@ export default function Navbar({ user: initialUser, isDark = false }: NavbarProp
   const router = useRouter();
   const resetJobs = useJobStore(s => s.reset);
   const resetResumes = useResumeStore(s => s.reset);
-  const { status: subStatus, fetchSubscription } = useSubscriptionStore();
+  const { status: subStatus, fetchSubscription, getPlanTier, reset: resetSubscription } = useSubscriptionStore();
+  const planTier = getPlanTier();
+  const planLabel = getPlanDisplayName(planTier);
 
   useEffect(() => {
     if (!initialUser) {
@@ -74,6 +77,7 @@ export default function Navbar({ user: initialUser, isDark = false }: NavbarProp
       await supabase.auth.signOut();
       resetJobs();
       resetResumes();
+      resetSubscription();
       toast.success("Signed out successfully");
       window.location.href = "/";
     } catch (err) {
@@ -84,8 +88,9 @@ export default function Navbar({ user: initialUser, isDark = false }: NavbarProp
 
   const navLinks = [
     { name: 'Features', href: '/#features' },
-    { name: 'Resume Templates', href: '/#templates' },
-    { name: 'Testimonials', href: '/#testimonials' },
+    { name: 'Templates', href: '/#templates' },
+    { name: 'Pricing', href: '/pricing' },
+    { name: 'Contact', href: '/contact' },
   ];
 
   const authLinks = [
@@ -175,8 +180,8 @@ export default function Navbar({ user: initialUser, isDark = false }: NavbarProp
                                   ? 'bg-blue-600 text-white shadow-blue-600/20'
                                   : 'bg-slate-100 text-slate-500 shadow-slate-200/20'
                                 }`}>
-                                <Star className={`w-3 h-3 ${subStatus === 'active' || subStatus === 'trialing' ? 'fill-white' : 'fill-slate-400'}`} />
-                                {subStatus === 'active' || subStatus === 'trialing' ? 'Premium' : 'Free Plan'}
+                                <Star className={`w-3 h-3 ${planTier !== 'free' || subStatus === 'active' || subStatus === 'trialing' ? 'fill-white' : 'fill-slate-400'}`} />
+                                {planLabel}
                               </div>
                             </div>
                           </div>

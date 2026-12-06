@@ -1,16 +1,20 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@/utils/supabase/server';
 import { createAdminClient } from '@/utils/supabase/admin';
+import { sanitizeMobileRedirect, sanitizeRelativeRedirect } from '@/utils/safeRedirect';
 
 export async function GET(request: Request) {
   const { searchParams, origin } = new URL(request.url);
   const code = searchParams.get('code');
-  const next = searchParams.get('next') ?? '/dashboard';
+  const rawNext = searchParams.get('next');
+  const safeNext = sanitizeRelativeRedirect(rawNext, '/dashboard');
 
-  // Check for mobile redirect target (e.g. Expo Go or native deep link relay)
-  const rawMobileRedirect = searchParams.get('redirect_to_mobile') || searchParams.get('return_to');
-  const isNextMobile = next.startsWith('jobvanta://') || next.startsWith('exp://');
-  const mobileRedirect = rawMobileRedirect || (isNextMobile ? next : null);
+  // Strict allowlist for mobile OAuth relay (only `jobvanta://` and `exp://` allowed)
+  const rawMobileCandidate =
+    searchParams.get('redirect_to_mobile') ||
+    searchParams.get('return_to') ||
+    rawNext;
+  const mobileRedirect = sanitizeMobileRedirect(rawMobileCandidate);
 
   // Check if there is an auth error from the OAuth provider
   const authError = searchParams.get('error');
@@ -125,14 +129,7 @@ export async function GET(request: Request) {
         }
       }
 
-      let destinationUrl = `${origin}/dashboard`;
-      if (next.startsWith('http://') || next.startsWith('https://')) {
-        destinationUrl = next;
-      } else if (next.startsWith('/')) {
-        destinationUrl = `${origin}${next}`;
-      } else {
-        destinationUrl = `${origin}/${next}`;
-      }
+      const destinationUrl = `${origin}${safeNext}`;
       console.log(`[Auth Callback] Success exchanging code for session, redirecting to: ${destinationUrl}`);
       return NextResponse.redirect(destinationUrl);
     } else {

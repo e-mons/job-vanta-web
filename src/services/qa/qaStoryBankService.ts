@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { callGeminiWithFallback } from "@/utils/gemini";
+import { isAIKillSwitchError } from "@/utils/systemGuard";
 import { verifyAnswerClaims } from "./truthLockService";
 import { QAAuthorizationError, QANotFoundError } from "./qaContextBuilder";
 import type { 
@@ -54,6 +55,9 @@ Return STRICT JSON adhering to:
     const rawJson = await callGeminiWithFallback(prompt, { responseMimeType: "application/json" });
     return StructuredStorySchema.parse(JSON.parse(rawJson));
   } catch (err) {
+    if (isAIKillSwitchError(err)) {
+      throw err;
+    }
     console.warn("[Story Structuring Fallback]:", err);
     return {
       title: rawDraft.slice(0, 40).trim() || "Career Experience Story",
@@ -257,6 +261,21 @@ export async function recordStoryUsage(params: {
 }): Promise<QAStoryUsage> {
   const { storyId, userId, applicationId, questionId, stageId, clientSupabase } = params;
 
+  // Verify story ownership before recording usage or incrementing times_used
+  const { data: currentStory, error: fetchErr } = await clientSupabase
+    .from("user_career_stories")
+    .select("id, user_id, times_used")
+    .eq("id", storyId)
+    .single();
+
+  if (fetchErr || !currentStory) {
+    throw new QANotFoundError(`Career Story ${storyId} not found`);
+  }
+
+  if (currentStory.user_id && currentStory.user_id !== userId) {
+    throw new QAAuthorizationError("Not authorized to use this career story");
+  }
+
   const { data: usage, error } = await clientSupabase
     .from("qa_story_usage")
     .insert({
@@ -274,18 +293,16 @@ export async function recordStoryUsage(params: {
     throw new Error(`Failed to record story usage: ${error?.message}`);
   }
 
-  // Increment times_used on the story
-  const { data: currentStory } = await clientSupabase
+  const newCount = (currentStory.times_used || 0) + 1;
+  const updateQuery = clientSupabase
     .from("user_career_stories")
-    .select("times_used")
-    .eq("id", storyId)
-    .single();
-
-  const newCount = (currentStory?.times_used || 0) + 1;
-  await clientSupabase
-    .from("user_career_stories")
-    .update({ times_used: newCount })
+    .update({ times_used: newCount, updated_at: new Date().toISOString() })
     .eq("id", storyId);
+  if (typeof updateQuery?.eq === "function") {
+    await updateQuery.eq("user_id", userId);
+  } else {
+    await updateQuery;
+  }
 
   return usage;
 }

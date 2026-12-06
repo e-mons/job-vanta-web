@@ -2,20 +2,29 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireAdminPermission } from "@/services/admin/adminAuthService";
 import { createAdminClient } from "@/utils/supabase/admin";
 import { recordAdminAuditLog } from "@/services/admin/qaAuditService";
+import { isValidOpsUuid } from "@/utils/adminOpsHelpers";
+import { getAdminHttpStatus } from "@/utils/adminRbac";
 
 export async function POST(req: NextRequest) {
   try {
     const admin = await requireAdminPermission("qa.exceptional_content_access");
     const body = await req.json().catch(() => ({}));
-    const { workspaceId, reason, supportTicketRef } = body;
+    const { workspaceId, reason, supportTicketRef } = body || {};
 
-    if (!workspaceId) {
-      return NextResponse.json({ success: false, error: "Workspace ID required" }, { status: 400 });
+    if (!isValidOpsUuid(workspaceId)) {
+      return NextResponse.json(
+        { success: false, error: "Valid Workspace ID UUID required" },
+        { status: 400 }
+      );
     }
 
-    if (!reason || reason.trim().length < 10) {
+    if (typeof reason !== "string" || reason.trim().length < 10) {
       return NextResponse.json(
-        { success: false, error: "Explicit formal reason (min 10 characters) required for exceptional access" },
+        {
+          success: false,
+          error:
+            "Explicit formal reason (min 10 characters) required for exceptional access",
+        },
         { status: 400 }
       );
     }
@@ -53,10 +62,11 @@ export async function POST(req: NextRequest) {
       targetType: "application_qa_workspaces",
       targetId: workspaceId,
       details: {
-        supportTicketRef: supportTicketRef || null,
+        supportTicketRef:
+          typeof supportTicketRef === "string" ? supportTicketRef.trim().slice(0, 64) : null,
         accessedQuestionCount: (questions || []).length,
       },
-      reason: `Formal support review: ${reason}`,
+      reason: `Formal support review: ${reason.trim().slice(0, 500)}`,
     });
 
     return NextResponse.json({
@@ -64,8 +74,10 @@ export async function POST(req: NextRequest) {
       message: "Exceptional access granted and audited",
       data: questions,
     });
-  } catch (err: any) {
-    const status = err.name === "AdminUnauthorizedError" ? 401 : err.name === "AdminForbiddenError" ? 403 : 500;
-    return NextResponse.json({ success: false, error: err.message }, { status });
+  } catch (err: unknown) {
+    return NextResponse.json(
+      { success: false, error: (err as Error)?.message || "Exceptional access failed" },
+      { status: getAdminHttpStatus(err) }
+    );
   }
 }

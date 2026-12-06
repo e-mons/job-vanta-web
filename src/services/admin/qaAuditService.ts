@@ -1,4 +1,5 @@
 import { createAdminClient } from "@/utils/supabase/admin";
+import { sanitizeOpsSearchTerm } from "@/utils/adminOpsHelpers";
 import type { QAAdminAuditLog } from "@shared/types/adminQa";
 
 export interface CreateAuditLogParams {
@@ -75,10 +76,13 @@ export async function getAdminAuditLogs(options: {
     .range(offset, offset + limit - 1);
 
   if (options.actionFilter) {
-    query = query.eq("action", options.actionFilter);
+    query = query.eq("action", options.actionFilter.trim());
   }
   if (options.adminEmailFilter) {
-    query = query.ilike("admin_email", `%${options.adminEmailFilter}%`);
+    const safeEmail = sanitizeOpsSearchTerm(options.adminEmailFilter);
+    if (safeEmail) {
+      query = query.ilike("admin_email", `%${safeEmail}%`);
+    }
   }
 
   const { data, count, error } = await query;

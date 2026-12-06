@@ -1,13 +1,30 @@
 import { createClient } from "@/utils/supabase/server";
 import { createAdminClient } from "@/utils/supabase/admin";
-import type { 
-  SupportTicket, 
-  SupportMessage, 
-  SupportContextSnapshot, 
+import {
+  buildJobApplicationContextSummary,
+  sanitizeOpsSearchTerm,
+} from "@/utils/adminOpsHelpers";
+import type {
+  SupportTicket,
+  SupportMessage,
+  SupportContextSnapshot,
   SupportTicketStatus,
   SupportTicketPriority,
-  SupportCannedResponse
+  SupportCannedResponse,
 } from "@shared/types";
+
+export class SupportTicketError extends Error {
+  code: "TICKET_CLOSED" | "TICKET_NOT_FOUND" | "VALIDATION_ERROR";
+
+  constructor(
+    code: "TICKET_CLOSED" | "TICKET_NOT_FOUND" | "VALIDATION_ERROR",
+    message: string
+  ) {
+    super(message);
+    this.name = "SupportTicketError";
+    this.code = code;
+  }
+}
 
 export class SupportTicketService {
   /**
@@ -35,8 +52,9 @@ export class SupportTicketService {
       .maybeSingle();
 
     if (existingTicket) {
-      // If active ticket already exists, post new message into it
+      // If active ticket already exists, post new message into it and bump updated_at
       if (params.initialMessage) {
+        const nowIso = new Date().toISOString();
         const { data: msg } = await adminClient
           .from("support_messages")
           .insert({
@@ -48,6 +66,14 @@ export class SupportTicketService {
           })
           .select("*")
           .single();
+
+        await adminClient
+          .from("support_tickets")
+          .update({
+            updated_at: nowIso,
+            ...(existingTicket.status === "waiting_user" ? { status: "in_progress" } : {}),
+          })
+          .eq("id", existingTicket.id);
 
         return { ticket: existingTicket as SupportTicket, firstMessage: msg as SupportMessage };
       }
@@ -215,9 +241,26 @@ export class SupportTicketService {
     senderType: "user" | "agent" | "system";
     content: string;
     isInternalNote?: boolean;
-    attachments?: Array<{ name: string; url: string; size?: number }>;
+    attachments?: Array<{ name: string; url: string; size?: number; type?: string }>;
   }): Promise<SupportMessage> {
     const adminClient = createAdminClient();
+
+    const { data: ticket, error: ticketFetchError } = await adminClient
+      .from("support_tickets")
+      .select("id, status")
+      .eq("id", params.ticketId)
+      .maybeSingle();
+
+    if (ticketFetchError || !ticket) {
+      throw new SupportTicketError("TICKET_NOT_FOUND", "Support ticket not found.");
+    }
+
+    if (ticket.status === "closed" && !params.isInternalNote) {
+      throw new SupportTicketError(
+        "TICKET_CLOSED",
+        "This ticket is closed. Please start a new support conversation."
+      );
+    }
 
     const { data: msg, error: msgError } = await adminClient
       .from("support_messages")
@@ -236,14 +279,24 @@ export class SupportTicketService {
       throw new Error(`Failed to post message: ${msgError?.message}`);
     }
 
-    // Auto-update ticket status: if user sends message and ticket is waiting_user, mark in_progress
-    if (params.senderType === "user") {
-      await adminClient
-        .from("support_tickets")
-        .update({ status: "in_progress", updated_at: new Date().toISOString() })
-        .eq("id", params.ticketId)
-        .eq("status", "waiting_user");
+    const nowIso = new Date().toISOString();
+    const ticketUpdates: Record<string, unknown> = {
+      updated_at: nowIso,
+    };
+
+    // Reopen waiting_user OR resolved tickets when candidate replies
+    if (
+      params.senderType === "user" &&
+      (ticket.status === "waiting_user" || ticket.status === "resolved")
+    ) {
+      ticketUpdates.status = "in_progress";
+      ticketUpdates.resolved_at = null;
     }
+
+    await adminClient
+      .from("support_tickets")
+      .update(ticketUpdates)
+      .eq("id", params.ticketId);
 
     return msg as SupportMessage;
   }
@@ -259,7 +312,7 @@ export class SupportTicketService {
   }): Promise<void> {
     const adminClient = createAdminClient();
 
-    const { error } = await adminClient
+    const { data, error } = await adminClient
       .from("support_tickets")
       .update({
         user_satisfaction_rating: params.rating,
@@ -268,10 +321,15 @@ export class SupportTicketService {
         updated_at: new Date().toISOString(),
       })
       .eq("id", params.ticketId)
-      .eq("user_id", params.userId);
+      .eq("user_id", params.userId)
+      .select("id")
+      .maybeSingle();
 
     if (error) {
       throw new Error(`Failed to submit rating: ${error.message}`);
+    }
+    if (!data) {
+      throw new SupportTicketError("TICKET_NOT_FOUND", "Support ticket not found.");
     }
   }
 
@@ -305,7 +363,12 @@ export class SupportTicketService {
       query = query.eq("assigned_agent_id", filters.agentId);
     }
     if (filters.search) {
-      query = query.or(`subject.ilike.%${filters.search}%,ticket_number.ilike.%${filters.search}%`);
+      const safeSearch = sanitizeOpsSearchTerm(filters.search);
+      if (safeSearch) {
+        query = query.or(
+          `subject.ilike.%${safeSearch}%,ticket_number.ilike.%${safeSearch}%`
+        );
+      }
     }
     if (filters.limit) {
       query = query.limit(filters.limit);
@@ -316,18 +379,32 @@ export class SupportTicketService {
       throw new Error(`Failed to list tickets: ${error.message}`);
     }
 
-    // Resolve user emails from auth.users securely
+    // Resolve unique candidate emails via targeted getUserById (avoids listUsers 50-user cap)
     const tickets = data || [];
     if (tickets.length > 0) {
-      const userIds = Array.from(new Set(tickets.map((t: any) => t.user_id)));
-      const { data: usersData } = await adminClient.auth.admin.listUsers();
-      const userMap = new Map((usersData?.users || []).map(u => [u.id, u.email]));
+      const uniqueUserIds = Array.from(
+        new Set(tickets.map((t: any) => t.user_id).filter(Boolean))
+      ) as string[];
+      const userMap = new Map<string, string>();
+
+      await Promise.all(
+        uniqueUserIds.map(async (uid) => {
+          try {
+            const { data: uRes } = await adminClient.auth.admin.getUserById(uid);
+            if (uRes?.user?.email) {
+              userMap.set(uid, uRes.user.email);
+            }
+          } catch {
+            // Non-blocking fallback
+          }
+        })
+      );
 
       return tickets.map((t: any) => ({
         ...t,
         user: {
           ...t.user,
-          email: userMap.get(t.user_id) || "candidate@jobvanta.com",
+          email: userMap.get(t.user_id) || "Unknown email",
         },
       })) as SupportTicket[];
     }
@@ -359,12 +436,12 @@ export class SupportTicketService {
       .single();
 
     if (error || !ticket) {
-      throw new Error(`Ticket not found: ${error?.message}`);
+      throw new SupportTicketError("TICKET_NOT_FOUND", "Support ticket not found.");
     }
 
-    // Get candidate email
+    // Get candidate email (never fabricate a fake email address)
     const { data: userData } = await adminClient.auth.admin.getUserById(ticket.user_id);
-    const candidateEmail = userData?.user?.email || "candidate@jobvanta.com";
+    const candidateEmail = userData?.user?.email || "Unknown email";
 
     // Get all messages including internal notes
     const { data: messages } = await adminClient
@@ -393,13 +470,46 @@ export class SupportTicketService {
     }
 
     // Fetch candidate profile, latest resume, and active application for context card
+    // Note: job_applications stores title/company/location inside `metadata` JSONB (no `job_id` FK).
     const [profileRes, resumeRes, appRes] = await Promise.all([
       adminClient.from("profiles").select("*").eq("id", ticket.user_id).maybeSingle(),
-      adminClient.from("resumes").select("id, title, ats_score, updated_at").eq("user_id", ticket.user_id).order("updated_at", { ascending: false }).limit(1).maybeSingle(),
-      ticket.context_snapshot?.applicationId 
-        ? adminClient.from("job_applications").select("*, job:jobs(title, company, location)").eq("id", ticket.context_snapshot.applicationId).maybeSingle()
-        : adminClient.from("job_applications").select("*, job:jobs(title, company, location)").eq("user_id", ticket.user_id).order("created_at", { ascending: false }).limit(1).maybeSingle(),
+      adminClient
+        .from("resumes")
+        .select("id, title, ats_score, updated_at")
+        .eq("user_id", ticket.user_id)
+        .order("is_primary", { ascending: false })
+        .order("updated_at", { ascending: false })
+        .limit(1)
+        .maybeSingle(),
+      ticket.context_snapshot?.applicationId
+        ? adminClient
+            .from("job_applications")
+            .select("id, status, crm_stage, metadata, created_at")
+            .eq("id", ticket.context_snapshot.applicationId)
+            .maybeSingle()
+        : adminClient
+            .from("job_applications")
+            .select("id, status, crm_stage, metadata, created_at")
+            .eq("user_id", ticket.user_id)
+            .order("created_at", { ascending: false })
+            .limit(1)
+            .maybeSingle(),
     ]);
+
+    const normalizedActiveApplication = appRes.data
+      ? (() => {
+          const summary = buildJobApplicationContextSummary(appRes.data as any);
+          return {
+            ...appRes.data,
+            status: summary.status,
+            job: {
+              title: summary.title,
+              company: summary.company,
+              location: summary.location,
+            },
+          };
+        })()
+      : null;
 
     const formattedMessages = (messages || []).map((m: any) => {
       const staff = staffMap.get(m.sender_id);
@@ -424,7 +534,7 @@ export class SupportTicketService {
       candidateContext: {
         profile: profileRes.data || null,
         resume: resumeRes.data || null,
-        activeApplication: appRes.data || null,
+        activeApplication: normalizedActiveApplication,
       },
     };
   }
@@ -454,6 +564,12 @@ export class SupportTicketService {
       updatePayload.status = params.status;
       if (params.status === "resolved") {
         updatePayload.resolved_at = new Date().toISOString();
+      } else if (
+        params.status === "open" ||
+        params.status === "in_progress" ||
+        params.status === "waiting_user"
+      ) {
+        updatePayload.resolved_at = null;
       }
     }
     if (params.priority) {
@@ -485,9 +601,61 @@ export class SupportTicketService {
     const { data } = await adminClient
       .from("support_canned_responses")
       .select("*")
-      .order("category", { ascending: true });
+      .order("category", { ascending: true })
+      .order("title", { ascending: true });
 
     return (data || []) as SupportCannedResponse[];
+  }
+
+  /**
+   * Admin/Staff: Create a new canned response.
+   */
+  static async createCannedResponse(params: {
+    title: string;
+    category: string;
+    content: string;
+    shortcut?: string | null;
+    createdBy: string;
+  }): Promise<SupportCannedResponse> {
+    const adminClient = createAdminClient();
+    const normalizedShortcut = params.shortcut?.trim()
+      ? params.shortcut.trim().startsWith("!")
+        ? params.shortcut.trim()
+        : `!${params.shortcut.trim()}`
+      : null;
+
+    const { data, error } = await adminClient
+      .from("support_canned_responses")
+      .insert({
+        title: params.title,
+        category: params.category,
+        content: params.content,
+        shortcut: normalizedShortcut,
+        created_by: params.createdBy,
+      })
+      .select("*")
+      .single();
+
+    if (error || !data) {
+      throw new Error(`Failed to create canned response: ${error?.message || "Database error"}`);
+    }
+
+    return data as SupportCannedResponse;
+  }
+
+  /**
+   * Admin/Staff: Delete a canned response by ID.
+   */
+  static async deleteCannedResponse(id: string): Promise<void> {
+    const adminClient = createAdminClient();
+    const { error } = await adminClient
+      .from("support_canned_responses")
+      .delete()
+      .eq("id", id);
+
+    if (error) {
+      throw new Error(`Failed to delete canned response: ${error.message}`);
+    }
   }
 
   /**
@@ -531,7 +699,7 @@ export class SupportTicketService {
       .single();
 
     if (error || !ticket) {
-      throw new Error(`Ticket not found: ${error?.message}`);
+      throw new SupportTicketError("TICKET_NOT_FOUND", "Support ticket not found.");
     }
 
     const { data: messages } = await adminClient

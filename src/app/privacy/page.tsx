@@ -1,6 +1,12 @@
+import type { Metadata } from "next";
 import Navbar from "@/components/landing/Navbar";
 import Footer from "@/components/landing/Footer";
 import { ShieldCheck, Lock, Eye, Server } from "lucide-react";
+
+export const metadata: Metadata = {
+  title: "Privacy Policy",
+  description: "How JobVanta collects, encrypts, and protects your personal career data and resume information.",
+};
 
 export default function PrivacyPage() {
   return (

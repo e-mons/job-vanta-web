@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/utils/supabase/server";
-import { QAAuthorizationError, QANotFoundError } from "@/services/qa/qaContextBuilder";
+import { createUserRateLimiter } from "@/utils/resumeEditorAi";
+import { createSignedPracticeAudioUrl } from "@/services/qa/qaPracticeService";
+
+const attemptsRateLimiter = createUserRateLimiter(60, 60_000);
 
 export async function GET(
   req: NextRequest,
@@ -9,10 +12,21 @@ export async function GET(
   try {
     const { questionId } = await params;
     const supabase = await createClient();
-    const { data: { user }, error: authError } = await supabase.auth.getUser();
+    const {
+      data: { user },
+      error: authError,
+    } = await supabase.auth.getUser();
 
     if (authError || !user) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    const rateCheck = attemptsRateLimiter.check(user.id);
+    if (!rateCheck.allowed) {
+      return NextResponse.json(
+        { error: "Too many requests. Please wait a moment." },
+        { status: 429, headers: { "Retry-After": String(rateCheck.retryAfterSec) } }
+      );
     }
 
     if (!questionId) {
@@ -24,20 +38,30 @@ export async function GET(
       .select("*")
       .eq("question_id", questionId)
       .eq("user_id", user.id)
-      .order("created_at", { ascending: false });
+      .order("created_at", { ascending: false })
+      .limit(20);
 
     if (error) {
       throw new Error(`Failed to load attempts: ${error.message}`);
     }
 
+    const hydrated = await Promise.all(
+      (attempts || []).map(async (attempt: any) => ({
+        ...attempt,
+        audio_url: attempt.audio_storage_path
+          ? await createSignedPracticeAudioUrl(supabase, attempt.audio_storage_path)
+          : null,
+      }))
+    );
+
     return NextResponse.json({
       success: true,
-      data: attempts || [],
+      data: hydrated,
     });
   } catch (err: any) {
     console.error("[API /api/qa/practice/[questionId]/attempts Error]:", err);
     return NextResponse.json(
-      { error: err.message || "Failed to load practice attempts" },
+      { error: "Failed to load practice attempts" },
       { status: 500 }
     );
   }

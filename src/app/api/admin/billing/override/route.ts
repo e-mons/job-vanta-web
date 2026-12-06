@@ -1,28 +1,38 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireAdminPermission } from "@/services/admin/adminAuthService";
+import { requireAdminRole } from "@/services/admin/adminAuthService";
 import { AdminFinancialService } from "@/services/admin/adminFinancialService";
+import { getAdminHttpStatus } from "@/utils/adminRbac";
+import { billingOverrideSchema } from "@/utils/adminCommercialHelpers";
 
 export async function POST(req: NextRequest) {
   try {
-    const adminContext = await requireAdminPermission();
+    const adminContext = await requireAdminRole(["super_admin", "platform_admin"]);
 
-    const body = await req.json();
-    const { userId, planId, status, durationDays, reason } = body;
+    let rawBody: unknown;
+    try {
+      rawBody = await req.json();
+    } catch {
+      return NextResponse.json({ error: "Invalid JSON payload." }, { status: 400 });
+    }
 
-    if (!userId || !planId) {
+    const parsed = billingOverrideSchema.safeParse(rawBody);
+    if (!parsed.success) {
       return NextResponse.json(
-        { error: "User ID and plan ID are required." },
+        { error: parsed.error.issues[0]?.message || "Invalid override parameters." },
         { status: 400 }
       );
     }
 
+    const { userId, planId, status, durationDays, reason } = parsed.data;
+
     await AdminFinancialService.overrideUserSubscription({
       userId,
-      planId: planId as "free" | "pro" | "unlimited",
-      status: (status as any) || "active",
-      durationDays: durationDays ? Number(durationDays) : 30,
+      planId,
+      status,
+      durationDays,
       reason: reason || "Admin manual plan grant",
       adminUserId: adminContext.userId,
+      adminEmail: adminContext.email,
     });
 
     return NextResponse.json({
@@ -33,7 +43,7 @@ export async function POST(req: NextRequest) {
     console.error("Admin subscription override error:", err);
     return NextResponse.json(
       { error: err.message || "Failed to override subscription" },
-      { status: err.name === "AdminForbiddenError" ? 403 : 500 }
+      { status: getAdminHttpStatus(err) }
     );
   }
 }

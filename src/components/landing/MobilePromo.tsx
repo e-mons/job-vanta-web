@@ -2,7 +2,8 @@
 
 import { motion } from 'framer-motion';
 import Image from 'next/image';
-import { Apple, PlayCircle, Smartphone, CheckCircle2, QrCode, Sparkles, Bell, Zap } from 'lucide-react';
+import Link from 'next/link';
+import { Smartphone, CheckCircle2, Sparkles, Bell, Zap, ArrowRight } from 'lucide-react';
 
 export default function MobilePromo() {
   return (
@@ -57,25 +58,26 @@ export default function MobilePromo() {
               </div>
               
               <div className="flex flex-wrap items-center gap-4 pt-4">
-                <a 
-                  href="#download"
+                <Link
+                  href="/signup"
                   className="flex items-center gap-3 px-8 py-4 rounded-2xl glass-dark border border-white/20 text-white shadow-xl hover:border-blue-500/50 hover:bg-white/10 transition-all hover:scale-[1.02] active:scale-[0.98]"
                 >
                   <div className="flex flex-col">
-                    <span className="text-[10px] text-blue-400 uppercase font-black tracking-wider leading-none">Available Now</span>
-                    <span className="text-lg font-black leading-tight">Launch Mobile Experience</span>
+                    <span className="text-[10px] text-blue-400 uppercase font-black tracking-wider leading-none">Web &amp; Mobile Synced</span>
+                    <span className="text-lg font-black leading-tight">Start Free Account</span>
                   </div>
-                </a>
+                  <ArrowRight className="w-5 h-5 text-blue-400" />
+                </Link>
               </div>
 
-              <div className="mt-8 flex items-center gap-6 p-6 rounded-[2rem] glass-dark border border-white/10 w-fit group">
-                 <div className="p-3 bg-white rounded-2xl">
-                   <QrCode className="w-12 h-12 text-slate-900" />
-                 </div>
-                 <div>
-                   <div className="font-black text-white text-base">Scan to Open on Mobile</div>
-                   <div className="text-slate-400 text-xs font-medium">Instant sync across iOS & Android</div>
-                 </div>
+              <div className="mt-4 flex items-center gap-4 p-5 rounded-[2rem] glass-dark border border-white/10 w-fit">
+                <div className="w-12 h-12 rounded-2xl bg-blue-600/20 border border-blue-400/30 flex items-center justify-center text-blue-400 shrink-0">
+                  <CheckCircle2 className="w-6 h-6" />
+                </div>
+                <div>
+                  <div className="font-black text-white text-base">One Account, Every Device</div>
+                  <div className="text-slate-400 text-xs font-medium">Instant cloud sync across Web, iOS &amp; Android</div>
+                </div>
               </div>
             </motion.div>
 

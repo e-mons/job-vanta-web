@@ -525,11 +525,13 @@ async function runEngineTests() {
   console.log("=========================================");
 
   if (failed > 0) {
-    process.exit(1);
+    throw new Error(`QA Engine suite failed with ${failed} failing assertion(s)`);
   }
 }
 
-runEngineTests().catch((err) => {
-  console.error("Unhandled test runner exception:", err);
-  process.exit(1);
+import { describe, it } from "vitest";
+describe("Phase 2: QA Engine Service", () => {
+  it("passes all engine assertions", async () => {
+    await runEngineTests();
+  });
 });

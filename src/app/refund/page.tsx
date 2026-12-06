@@ -1,6 +1,12 @@
+import type { Metadata } from "next";
 import Navbar from "@/components/landing/Navbar";
 import Footer from "@/components/landing/Footer";
 import { CreditCard, RefreshCcw, CheckCircle2, XCircle } from "lucide-react";
+
+export const metadata: Metadata = {
+  title: "Refund Policy",
+  description: "JobVanta's 7-day satisfaction guarantee and subscription refund policy processed via Dodo Payments.",
+};
 
 export default function RefundPage() {
   return (

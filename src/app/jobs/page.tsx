@@ -39,6 +39,7 @@ import { useSubscriptionStore } from "@/store/useSubscription";
 import UpgradeModal from "@/components/shared/UpgradeModal";
 import { FormFieldDefinition } from "@/services/automation/browserbaseService";
 import HTMLPreview from "@/components/builder/Preview/HTMLPreview";
+import { computeResumeReadiness } from "@/utils/resumeHelpers";
 
 const ALL_PLATFORMS: { id: JobPlatform; name: string }[] = [
   { id: "greenhouse", name: "Greenhouse" },
@@ -47,17 +48,13 @@ const ALL_PLATFORMS: { id: JobPlatform; name: string }[] = [
   { id: "wellfound", name: "Wellfound" },
 ];
 
-function computeResumeScore(resume: UserResume | null): number {
-  if (!resume || !resume.content) return 0;
-  const c = resume.content;
-  let score = 0;
-  if (c.personalInfo?.fullName && c.personalInfo?.email && (c.personalInfo?.phone || c.personalInfo?.location)) score += 20;
-  if (c.personalInfo?.summary && c.personalInfo.summary.length >= 30) score += 15;
-  if (Array.isArray(c.experience) && c.experience.length >= 1) score += 25;
-  if (Array.isArray(c.skills) && c.skills.length >= 3) score += 15;
-  if (Array.isArray(c.education) && c.education.length >= 1) score += 15;
-  if ((Array.isArray(c.projects) && c.projects.length > 0) || (Array.isArray(c.certifications) && c.certifications.length > 0)) score += 10;
-  return score;
+type SortOption = "match" | "newest" | "salary";
+
+function formatFreshnessLabel(iso: string | null, isCached: boolean): string {
+  if (!iso) return "Live ATS Feed";
+  const mins = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 60000));
+  const ago = mins < 1 ? "just now" : mins < 60 ? `${mins}m ago` : `${Math.floor(mins / 60)}h ago`;
+  return isCached ? `Cached • Updated ${ago}` : `Fresh ATS results • ${ago}`;
 }
 
 function JobsPageContent() {
@@ -71,8 +68,12 @@ function JobsPageContent() {
     reset: resetJobs,
     selectedPlatforms,
     setSelectedPlatforms,
-    togglePlatform,
     hasSearched,
+    lastFetchedAt,
+    isCachedResult,
+    searchHistory,
+    fetchSearchHistory,
+    clearSearchHistory,
   } = useJobStore();
   const { userResumes, fetchUserResumes } = useResumeStore();
   const { getPlanTier } = useSubscriptionStore();
@@ -84,11 +85,12 @@ function JobsPageContent() {
   const [locationInput, setLocationInput] = useState("");
   const [selectedResume, setSelectedResume] = useState<UserResume | null>(null);
 
-  // Quick Filter States
+  // Quick Filter States (All Types & All Levels by default so Senior/Junior/Contract jobs are never hidden)
   const [filterRemote, setFilterRemote] = useState(false);
-  const [filterJobType, setFilterJobType] = useState("Full-time");
-  const [filterExperience, setFilterExperience] = useState("Mid-level");
-  const [filterRadius, setFilterRadius] = useState("25");
+  const [filterJobType, setFilterJobType] = useState("All Types");
+  const [filterExperience, setFilterExperience] = useState("All Levels");
+  const [filterRadius] = useState("25");
+  const [sortBy, setSortBy] = useState<SortOption>("match");
 
   // Dropdown States
   const [isResumeDropdownOpen, setIsResumeDropdownOpen] = useState(false);
@@ -160,7 +162,8 @@ function JobsPageContent() {
     fetchSavedJobs();
     fetchUserResumes();
     loadUserApplications();
-  }, [fetchSavedJobs, fetchUserResumes, loadUserApplications]);
+    fetchSearchHistory();
+  }, [fetchSavedJobs, fetchUserResumes, loadUserApplications, fetchSearchHistory]);
 
   // Real-time synchronization for active applications
   useEffect(() => {
@@ -241,23 +244,6 @@ function JobsPageContent() {
     }
   }, [searchParams, searchResults]);
 
-  // Auto-detect client location helper
-  const detectUserLocation = async (): Promise<string> => {
-    if (selectedResume?.content?.personalInfo?.location) {
-      return selectedResume.content.personalInfo.location;
-    }
-    try {
-      const res = await fetch("https://ipapi.co/json/", { signal: AbortSignal.timeout(2000) });
-      if (res.ok) {
-        const data = await res.json();
-        if (data.city && data.country_name) {
-          return `${data.city}, ${data.country_name}`;
-        }
-      }
-    } catch {}
-    return "Remote";
-  };
-
   // The Core Search Execution Function
   const executeSearch = useCallback(async (
     resumeToUse: UserResume | null = selectedResume,
@@ -265,8 +251,11 @@ function JobsPageContent() {
     locStr: string = locationInput,
     remoteBool: boolean = filterRemote,
     jobTypeStr: string = filterJobType,
-    expStr: string = filterExperience
+    expStr: string = filterExperience,
+    platformsOverride?: JobPlatform[],
+    forceRefresh = false
   ) => {
+    const activePlatforms = platformsOverride || selectedPlatforms;
     let loc = locStr;
     if (!loc || loc.trim().length === 0) {
       if (!remoteBool && resumeToUse?.content?.personalInfo?.location) {
@@ -286,20 +275,21 @@ function JobsPageContent() {
           query: queryStr.trim() || undefined,
         },
         resumeToUse.id,
-        selectedPlatforms,
-        queryStr.trim() || undefined
+        activePlatforms,
+        queryStr.trim() || undefined,
+        forceRefresh
       );
     } else {
-      // Fallback keyword search if user has no resume yet
-      await searchJobs(queryStr.trim() || "Software Engineer", loc);
+      await searchJobs(queryStr.trim() || "Software Engineer", loc, forceRefresh);
     }
   }, [selectedResume, searchInput, locationInput, filterRemote, filterJobType, filterExperience, filterRadius, selectedPlatforms, searchByResume, searchJobs]);
 
-  // Step 1: Auto-select resume as soon as userResumes loads
+  // Step 1: Auto-select primary (or matched param) resume as soon as userResumes loads
   useEffect(() => {
     if (userResumes.length > 0 && !selectedResume) {
       const matched = resumeIdParam ? userResumes.find(r => r.id === resumeIdParam) : null;
-      const initialResume = matched || userResumes[0];
+      const primary = userResumes.find(r => r.is_primary) || userResumes[0];
+      const initialResume = matched || primary;
       setSelectedResume(initialResume);
       if (initialResume.content?.personalInfo?.location && !locationInput) {
         setLocationInput(initialResume.content.personalInfo.location);
@@ -331,15 +321,31 @@ function JobsPageContent() {
     executeSearch(resume);
   };
 
+  // Toggle platform & immediately re-run search with updated platform list
+  const handleTogglePlatform = (platformId: JobPlatform) => {
+    const current = selectedPlatforms;
+    let next: JobPlatform[];
+    if (current.includes(platformId)) {
+      if (current.length <= 1) return;
+      next = current.filter((p) => p !== platformId);
+    } else {
+      next = [...current, platformId];
+    }
+    setSelectedPlatforms(next);
+    executeSearch(selectedResume, searchInput, locationInput, filterRemote, filterJobType, filterExperience, next, false);
+  };
+
   // Reset Filters
   const handleResetFilters = () => {
+    const allPlatforms: JobPlatform[] = ["greenhouse", "lever", "workable", "wellfound"];
     setSearchInput("");
     setLocationInput("");
     setFilterRemote(false);
-    setFilterJobType("Full-time");
-    setFilterExperience("Mid-level");
-    setSelectedPlatforms(["greenhouse", "lever", "workable", "wellfound"]);
-    executeSearch(selectedResume, "", "", false, "Full-time", "Mid-level");
+    setFilterJobType("All Types");
+    setFilterExperience("All Levels");
+    setSortBy("match");
+    setSelectedPlatforms(allPlatforms);
+    executeSearch(selectedResume, "", "", false, "All Types", "All Levels", allPlatforms, false);
   };
 
   const { usage } = useSubscriptionStore();
@@ -371,15 +377,41 @@ function JobsPageContent() {
     }
   };
 
-  const resumeScore = useMemo(() => computeResumeScore(selectedResume), [selectedResume]);
-  const displayedJobs = searchResults;
+  const resumeScore = useMemo(() => {
+    if (!selectedResume) return 0;
+    if (typeof selectedResume.ats_score === "number" && selectedResume.ats_score > 0) {
+      return selectedResume.ats_score;
+    }
+    return computeResumeReadiness(selectedResume.content).score;
+  }, [selectedResume]);
+
+  const displayedJobs = useMemo(() => {
+    const list = [...searchResults];
+    if (sortBy === "newest") {
+      list.sort(
+        (a, b) =>
+          new Date(b.fetched_at || b.postedAt || 0).getTime() -
+          new Date(a.fetched_at || a.postedAt || 0).getTime()
+      );
+    } else if (sortBy === "salary") {
+      list.sort((a, b) => {
+        const aHas = a.salary ? 1 : 0;
+        const bHas = b.salary ? 1 : 0;
+        if (bHas !== aHas) return bHas - aHas;
+        return (b.match_score ?? -1) - (a.match_score ?? -1);
+      });
+    } else {
+      list.sort((a, b) => (b.match_score ?? -1) - (a.match_score ?? -1));
+    }
+    return list;
+  }, [searchResults, sortBy]);
 
   const handleUpgradePrompt = () => {
     setUpgradeTargetTier(planTier === 'free' ? 'pro' : 'unlimited');
     setIsUpgradeModalOpen(true);
   };
 
-  const hasActiveFilters = filterRemote || filterJobType !== "Full-time" || filterExperience !== "Mid-level" || searchInput.trim().length > 0 || locationInput.trim().length > 0 || selectedPlatforms.length < 4;
+  const hasActiveFilters = filterRemote || filterJobType !== "All Types" || filterExperience !== "All Levels" || searchInput.trim().length > 0 || locationInput.trim().length > 0 || selectedPlatforms.length < 4;
 
   return (
     <DashboardLayout>
@@ -607,7 +639,7 @@ function JobsPageContent() {
                       setIsPlatformDropdownOpen(false);
                     }}
                     className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer select-none border ${
-                      filterJobType !== "Full-time"
+                      filterJobType !== "All Types"
                         ? "bg-blue-50 text-blue-700 border-blue-300"
                         : "bg-white text-slate-600 border-slate-200 hover:border-slate-300 hover:bg-slate-50"
                     }`}
@@ -657,7 +689,7 @@ function JobsPageContent() {
                       setIsPlatformDropdownOpen(false);
                     }}
                     className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer select-none border ${
-                      filterExperience !== "Mid-level"
+                      filterExperience !== "All Levels"
                         ? "bg-blue-50 text-blue-700 border-blue-300"
                         : "bg-white text-slate-600 border-slate-200 hover:border-slate-300 hover:bg-slate-50"
                     }`}
@@ -733,7 +765,7 @@ function JobsPageContent() {
                               key={platform.id}
                               type="button"
                               onClick={() => {
-                                togglePlatform(platform.id);
+                                handleTogglePlatform(platform.id);
                               }}
                               className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-bold transition-colors ${
                                 isActive ? "bg-slate-50 text-slate-900" : "text-slate-400 hover:bg-slate-50"
@@ -768,6 +800,40 @@ function JobsPageContent() {
               )}
 
             </div>
+
+            {/* Recent Search History Chips */}
+            {searchHistory.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-2 px-1 border-t border-slate-100/80">
+                <span className="text-[10px] font-black uppercase tracking-wider text-slate-400 mr-1">
+                  Recent:
+                </span>
+                {searchHistory.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      const loc = item.location && item.location !== "Remote" ? item.location : "";
+                      const isRem = item.location === "Remote";
+                      setSearchInput(item.search_query);
+                      setLocationInput(loc);
+                      setFilterRemote(isRem);
+                      executeSearch(selectedResume, item.search_query, loc, isRem, filterJobType, filterExperience);
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-slate-50 hover:bg-blue-50 text-slate-600 hover:text-blue-700 border border-slate-200 hover:border-blue-200 text-[11px] font-bold transition-colors"
+                  >
+                    {item.search_query}
+                    {item.location ? ` • ${item.location}` : ""}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => clearSearchHistory()}
+                  className="ml-auto text-[11px] font-bold text-slate-400 hover:text-rose-600 transition-colors"
+                >
+                  Clear
+                </button>
+              </div>
+            )}
           </form>
         </div>
 
@@ -814,18 +880,56 @@ function JobsPageContent() {
                   ) : (
                     "Live opportunities ready for application"
                   )}
+                  <span className="mx-1.5 text-slate-300">•</span>
+                  <span className="text-slate-400">{formatFreshnessLabel(lastFetchedAt, isCachedResult)}</span>
                 </p>
               </div>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {/* Sort Selector */}
+              <div className="inline-flex items-center rounded-xl bg-slate-100 p-0.5 border border-slate-200">
+                {(
+                  [
+                    { id: "match", label: "Best Match" },
+                    { id: "newest", label: "Newest" },
+                    { id: "salary", label: "Salary Listed" },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setSortBy(opt.id)}
+                    className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
+                      sortBy === opt.id
+                        ? "bg-white text-slate-900 shadow-xs"
+                        : "text-slate-500 hover:text-slate-800"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+
               <button
-                onClick={() => executeSearch()}
+                onClick={() =>
+                  executeSearch(
+                    selectedResume,
+                    searchInput,
+                    locationInput,
+                    filterRemote,
+                    filterJobType,
+                    filterExperience,
+                    selectedPlatforms,
+                    true
+                  )
+                }
                 disabled={isLoading}
-                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-bold transition-all border border-slate-200"
+                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-bold transition-all border border-slate-200 cursor-pointer"
+                title="Force a fresh live search across ATS boards"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? "animate-spin" : ""}`} />
-                <span>Refresh</span>
+                <span>Refresh Live</span>
               </button>
             </div>
           </div>
@@ -913,8 +1017,8 @@ function JobsPageContent() {
             </div>
           )}
 
-          {/* Empty State: Zero Results */}
-          {!isLoading && !error && searchResults.length === 0 && (
+          {/* Empty State: Zero Results (Only after a search ran) */}
+          {!isLoading && !error && hasSearched && searchResults.length === 0 && (
             <div className="text-center py-20 bg-white rounded-3xl border border-slate-200 p-8 space-y-4">
               <div className="w-14 h-14 bg-blue-50 text-blue-600 rounded-2xl flex items-center justify-center mx-auto">
                 <SearchIcon className="w-7 h-7" />

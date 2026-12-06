@@ -13,6 +13,7 @@ import {
   Check
 } from "lucide-react";
 import { FormFieldDefinition } from "@/services/automation/browserbaseService";
+import { useAgentTrackerStore } from "@/store/useAgentTrackerStore";
 import { toast } from "sonner";
 
 interface MissingFieldsModalProps {
@@ -85,7 +86,12 @@ export default function MissingFieldsModal({
       if (!res.ok) throw new Error(data.error || "Failed to save application details");
 
       setIsSuccess(true);
-      toast.success("Details saved! Jobvanta is continuing your application.");
+      const tracker = useAgentTrackerStore.getState();
+      if (tracker.activeApplicationId === applicationId) {
+        tracker.updateStatus("queued", { missingFields: [], error: null });
+        tracker.addLog("Details saved to Application Memory! Continuing submission.", "success");
+      }
+      toast.success("Details saved! JobVanta is continuing your application.");
       if (onSuccess) onSuccess();
 
       setTimeout(() => {
@@ -157,12 +163,20 @@ export default function MissingFieldsModal({
                       <div key={field.fieldKey} className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-2">
                         <label className="text-xs font-bold text-slate-900 flex items-start justify-between gap-2">
                           <span>{field.label}</span>
-                          {field.required && (
-                            <span className="text-[9px] text-rose-600 font-black uppercase tracking-wider bg-rose-50 px-1.5 py-0.5 rounded shrink-0">
-                              Required
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <span className="text-[9px] text-slate-500 font-bold bg-slate-200/70 px-1.5 py-0.5 rounded">
+                              {field.reusable ? "Saved to Memory" : "This Job Only"}
                             </span>
-                          )}
+                            {field.required && (
+                              <span className="text-[9px] text-rose-600 font-black uppercase tracking-wider bg-rose-50 px-1.5 py-0.5 rounded">
+                                Required
+                              </span>
+                            )}
+                          </div>
                         </label>
+                        {field.description && (
+                          <p className="text-[11px] text-slate-500">{field.description}</p>
+                        )}
 
                         {/* 1. Yes / No typed field */}
                         {field.type === "yes_no" ? (

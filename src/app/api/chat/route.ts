@@ -1,59 +1,85 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createClient } from '@/utils/supabase/server';
+import { createClient } from "@/utils/supabase/server";
 import { callGeminiWithFallback } from "@/utils/gemini";
+import { createUserRateLimiter } from "@/utils/resumeEditorAi";
+import { isAIKillSwitchError } from "@/utils/systemGuard";
+import {
+  buildSupportAssistantPrompt,
+  chatRequestSchema,
+} from "@/utils/supportHelpers";
 
-const apiKey = process.env.GEMINI_API_KEY;
+const chatRateLimiter = createUserRateLimiter(20, 60_000); // 20 chat turns / min per user
 
 export async function POST(req: NextRequest) {
   try {
-    if (!apiKey) {
+    if (!process.env.GEMINI_API_KEY) {
       return NextResponse.json(
-        { error: "GEMINI_API_KEY is not configured" },
-        { status: 500 }
+        { error: "AI Assistant is temporarily unavailable. Please try Live Support." },
+        { status: 503 }
       );
     }
 
-    const { messages } = await req.json();
-
-    if (!messages || !Array.isArray(messages)) {
-      return NextResponse.json({ error: "Missing or invalid messages array" }, { status: 400 });
-    }
-
     const supabase = await createClient();
-    const { data: { user } } = await supabase.auth.getUser();
-    if (!user) {
+    const {
+      data: { user },
+      error: authError,
+    } = await supabase.auth.getUser();
+
+    if (authError || !user) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    // Format prompt for Gemini general assistant
-    const systemPrompt = `
-You are Jobvanta AI Assistant, an exceptionally professional, friendly, and helpful career coach and navigation assistant for the Jobvanta app. Your goal is to explain and guide the user through the app's features in simple, non-technical language.
+    const rateCheck = chatRateLimiter.check(user.id);
+    if (!rateCheck.allowed) {
+      return NextResponse.json(
+        {
+          error: `You're sending messages too quickly. Please wait ${rateCheck.retryAfterSec}s before trying again.`,
+        },
+        {
+          status: 429,
+          headers: { "Retry-After": String(rateCheck.retryAfterSec) },
+        }
+      );
+    }
 
-About Jobvanta:
-1. Resume Builder: Users can create, customize, and edit ATS-friendly resumes using various templates (Modern, Executive, Creative, etc.).
-2. ATS Optimization: Users can copy-paste a job description to analyze their resume, calculate a matching score, and get specific tailoring suggestions.
-3. Cover Letter Generator: Instantly creates professional cover letters tailored to the selected resume and target job description.
-4. Find Jobs: Matches the user's resume skills against active job listings, enabling simple applications.
-5. Subscription/Plan Tab: Offers 3 clear tiers: Starter (Free Forever: 1 master resume, 3 automated applies, unlimited job search), Job Hunter Pro ($19/mo: 5 tailored resumes, 15 AI applies/day, full interview prep coach), and Career Accelerator ($49/mo: unlimited resumes, 50 AI applies/day fair use, live voice interview simulator).
-6. Settings: Managed under the Profile tab on mobile (Personal info, 2FA, password changes, notification alerts, and account deactivation).
+    let rawBody: unknown;
+    try {
+      rawBody = await req.json();
+    } catch {
+      return NextResponse.json({ error: "Invalid JSON payload" }, { status: 400 });
+    }
 
-Rules:
-- Give very professional, direct, clear, and reassuring answers.
-- Format lists with bullet points to make them easy to read.
-- Keep answers concise (1-3 short paragraphs).
-- Answer the user's questions about Jobvanta features or general career tips.
+    const parsed = chatRequestSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: "Please provide a valid non-empty message (max 1,500 characters)." },
+        { status: 400 }
+      );
+    }
 
-Here is the conversation history:
-${messages.map(m => `${m.role === 'user' ? 'User' : 'Assistant'}: ${m.content}`).join('\n')}
-
-Assistant:
-    `;
-
-    const reply = await callGeminiWithFallback(systemPrompt);
+    const prompt = buildSupportAssistantPrompt(parsed.data.messages);
+    const reply = await callGeminiWithFallback(prompt, {
+      timeoutMs: 25_000,
+      telemetry: { feature: "support_chat", userId: user.id },
+    });
 
     return NextResponse.json({ reply: reply.trim() });
-  } catch (error: any) {
-    console.error("Chat error:", error);
-    return NextResponse.json({ error: error.message || "Failed to generate reply" }, { status: 500 });
+  } catch (error: unknown) {
+    if (isAIKillSwitchError(error)) {
+      return NextResponse.json(
+        {
+          error:
+            "Our AI Assistant is temporarily paused for maintenance. Click 'Talk to Human Support' to message our team directly.",
+          code: "AI_PAUSED",
+        },
+        { status: 503 }
+      );
+    }
+
+    console.error("Chat API error:", error);
+    return NextResponse.json(
+      { error: "Unable to generate a reply right now. Please try again or reach Live Support." },
+      { status: 500 }
+    );
   }
 }

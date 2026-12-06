@@ -22,9 +22,14 @@ import {
   Plus
 } from "lucide-react";
 import Link from "next/link";
+import { usePathname } from "next/navigation";
 import { createClient } from "@/utils/supabase/client";
 import Image from "next/image";
 import type { SupportTicket, SupportMessage } from "@shared/types";
+import {
+  normalizeAttachmentMime,
+  SUPPORT_ATTACHMENT_MAX_BYTES,
+} from "@/utils/supportHelpers";
 
 interface Message {
   id: string;
@@ -41,6 +46,9 @@ const SUGGESTIONS = [
 ];
 
 export default function FloatingChatbot() {
+  const pathname = usePathname();
+  const isAdminRoute = Boolean(pathname && pathname.startsWith("/admin"));
+
   const [isOpen, setIsOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<"ai" | "human">("ai");
 
@@ -73,11 +81,27 @@ export default function FloatingChatbot() {
   const audioContextRef = useRef<AudioContext | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [uploadingAttachment, setUploadingAttachment] = useState(false);
+  const [humanError, setHumanError] = useState<string | null>(null);
 
   // File upload for screenshots/documents
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file || !activeTicket || !user) return;
+    setHumanError(null);
+
+    if (file.size > SUPPORT_ATTACHMENT_MAX_BYTES) {
+      setHumanError("File is too large. Maximum attachment size is 10 MB.");
+      if (fileInputRef.current) fileInputRef.current.value = "";
+      return;
+    }
+
+    const normalizedMime = normalizeAttachmentMime(file.type, file.name);
+    if (!normalizedMime) {
+      setHumanError("Unsupported file type. Upload a JPG, PNG, WebP, GIF, PDF, TXT, or Word file.");
+      if (fileInputRef.current) fileInputRef.current.value = "";
+      return;
+    }
+
     setUploadingAttachment(true);
     try {
       const supabase = createClient();
@@ -85,7 +109,7 @@ export default function FloatingChatbot() {
       const filePath = `${user.id}/${Date.now()}-${cleanFileName}`;
       const { error: uploadError } = await supabase.storage
         .from("support_attachments")
-        .upload(filePath, file);
+        .upload(filePath, file, { contentType: normalizedMime });
 
       if (uploadError) throw uploadError;
 
@@ -94,27 +118,32 @@ export default function FloatingChatbot() {
         .createSignedUrl(filePath, 60 * 60 * 24 * 365);
 
       const fileUrl = signedData?.signedUrl;
-      if (!fileUrl) throw new Error("Could not get signed URL");
+      if (!fileUrl) throw new Error("Could not generate secure attachment URL");
 
       const res = await fetch("/api/support/messages", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           ticketId: activeTicket.id,
-          content: `Attached screenshot: ${file.name}`,
-          attachments: [{ name: file.name, url: fileUrl, size: file.size, type: file.type }],
+          content: `Attached file: ${file.name}`,
+          attachments: [
+            { name: file.name, url: fileUrl, size: file.size, type: normalizedMime },
+          ],
         }),
       });
       const data = await res.json();
-      if (data.success && data.message) {
-        playChime("sent");
-        setTicketMessages((prev) => {
-          if (prev.some((m) => m.id === data.message.id)) return prev;
-          return [...prev, data.message];
-        });
+      if (!res.ok || !data.success || !data.message) {
+        throw new Error(data.error || "Failed to send attachment");
       }
-    } catch (err) {
-      console.error("Failed to upload screenshot:", err);
+
+      playChime("sent");
+      setTicketMessages((prev) => {
+        if (prev.some((m) => m.id === data.message.id)) return prev;
+        return [...prev, data.message];
+      });
+    } catch (err: any) {
+      console.error("Failed to upload attachment:", err);
+      setHumanError(err?.message || "Failed to upload attachment. Please try again.");
     } finally {
       setUploadingAttachment(false);
       if (fileInputRef.current) fileInputRef.current.value = "";
@@ -221,10 +250,23 @@ export default function FloatingChatbot() {
       setCheckingAuth(false);
     });
 
-    // Listen for auth state changes
+    // Listen for auth state changes and wipe state cleanly on sign-out
     const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
-      setUser(session?.user ?? null);
+      const nextUser = session?.user ?? null;
+      setUser(nextUser);
       setCheckingAuth(false);
+      if (!nextUser) {
+        setIsOpen(false);
+        setAiMessages([]);
+        setAiInputText("");
+        setActiveTicket(null);
+        setTicketMessages([]);
+        setUserTickets([]);
+        setHumanInputText("");
+        setHumanError(null);
+        setEscalateError(null);
+        setRatingSubmitted(false);
+      }
     });
 
     return () => {
@@ -297,7 +339,7 @@ export default function FloatingChatbot() {
     }
   }, [aiMessages, ticketMessages, aiLoading, activeTab]);
 
-  if (checkingAuth || !user) return null;
+  if (isAdminRoute || checkingAuth || !user) return null;
 
   // AI Send
   const handleAiSend = async (textToSend?: string) => {
@@ -328,7 +370,14 @@ export default function FloatingChatbot() {
       });
 
       const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Failed to get reply");
+      if (!response.ok) {
+        const msg =
+          response.status === 503
+            ? data.error ||
+              "Our AI Assistant is temporarily paused. Click 'Talk to Human' above to message a support specialist."
+            : data.error || "Failed to get reply";
+        throw new Error(msg);
+      }
 
       const botMessage: Message = {
         id: Math.random().toString(),
@@ -413,6 +462,7 @@ export default function FloatingChatbot() {
     if (!content || !activeTicket || humanSending) return;
 
     setHumanSending(true);
+    setHumanError(null);
     try {
       const res = await fetch("/api/support/messages", {
         method: "POST",
@@ -423,16 +473,22 @@ export default function FloatingChatbot() {
         }),
       });
       const data = await res.json();
-      if (data.success && data.message) {
-        setHumanInputText("");
-        playChime("sent");
-        setTicketMessages((prev) => {
-          if (prev.some((m) => m.id === data.message.id)) return prev;
-          return [...prev, data.message];
-        });
+      if (!res.ok || !data.success || !data.message) {
+        throw new Error(data.error || "Failed to send message");
       }
-    } catch (err) {
+
+      setHumanInputText("");
+      playChime("sent");
+      setTicketMessages((prev) => {
+        if (prev.some((m) => m.id === data.message.id)) return prev;
+        return [...prev, data.message];
+      });
+      if (activeTicket.status === "resolved" || activeTicket.status === "waiting_user") {
+        setActiveTicket((prev) => (prev ? { ...prev, status: "in_progress" } : null));
+      }
+    } catch (err: any) {
       console.error("Failed to send message:", err);
+      setHumanError(err?.message || "Failed to send message. Please try again.");
     } finally {
       setHumanSending(false);
     }
@@ -496,7 +552,7 @@ export default function FloatingChatbot() {
                   <div>
                     <h3 className="font-black text-sm tracking-tight leading-tight">JobVanta Support</h3>
                     <p className="text-[10px] text-slate-400 font-bold tracking-wider uppercase leading-none mt-0.5">
-                      {activeTab === "ai" ? "AI Coach & Guide" : "Live Human Specialist"}
+                      {activeTab === "ai" ? "Quick App Help & Guidance" : "Live Human Specialist"}
                     </p>
                   </div>
                 </div>
@@ -548,6 +604,28 @@ export default function FloatingChatbot() {
             {activeTab === "ai" && (
               <>
                 <div className="flex-1 bg-slate-50/50 p-4 overflow-y-auto flex flex-col gap-3">
+                  {/* Full Personalised AI Career Coach Banner */}
+                  <Link
+                    href="/dashboard/coach"
+                    onClick={() => setIsOpen(false)}
+                    className="p-3 rounded-2xl bg-indigo-50 hover:bg-indigo-100/80 border border-indigo-200 flex items-center justify-between gap-2 shadow-sm transition-colors"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="w-8 h-8 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0">
+                        <Sparkles className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-xs font-black text-indigo-950 leading-tight truncate">
+                          Open Full AI Career Coach
+                        </p>
+                        <p className="text-[10px] text-indigo-700 font-semibold truncate">
+                          Synced with your resume, jobs &amp; action plan
+                        </p>
+                      </div>
+                    </div>
+                    <ArrowRight className="w-4 h-4 text-indigo-600 shrink-0" />
+                  </Link>
+
                   {/* Banner to escalate to human agent */}
                   <div className="p-3 rounded-2xl bg-blue-50 border border-blue-200/80 flex items-center justify-between gap-2 shadow-sm">
                     <div className="flex items-center gap-2">
@@ -981,8 +1059,35 @@ export default function FloatingChatbot() {
                   )}
                     </div>
 
+                    {/* Human Error Banner */}
+                    {humanError && (
+                      <div className="px-3 py-2 bg-red-50 border-t border-red-200 text-red-700 text-[11px] font-semibold flex items-center justify-between gap-2">
+                        <span className="truncate">{humanError}</span>
+                        <button
+                          type="button"
+                          onClick={() => setHumanError(null)}
+                          className="text-red-500 hover:text-red-700 font-bold shrink-0 cursor-pointer"
+                        >
+                          ✕
+                        </button>
+                      </div>
+                    )}
+
                     {/* Human Chat Footer */}
-                    {activeTicket && activeTicket.status !== "closed" && (
+                    {activeTicket && activeTicket.status === "closed" ? (
+                      <div className="p-3 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold text-slate-500">
+                          This ticket is closed.
+                        </span>
+                        <button
+                          type="button"
+                          onClick={handleStartNewRequest}
+                          className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold cursor-pointer shrink-0"
+                        >
+                          New Request
+                        </button>
+                      </div>
+                    ) : activeTicket ? (
                       <form
                         onSubmit={handleHumanSend}
                         className="p-3 bg-white border-t border-slate-200 flex items-center gap-2"
@@ -991,7 +1096,7 @@ export default function FloatingChatbot() {
                           type="file"
                           ref={fileInputRef}
                           onChange={handleFileUpload}
-                          accept="image/*"
+                          accept="image/jpeg,image/png,image/webp,image/gif,.pdf,.txt,.doc,.docx"
                           className="hidden"
                         />
                         <button
@@ -1026,7 +1131,7 @@ export default function FloatingChatbot() {
                           <Send className="w-3.5 h-3.5" />
                         </button>
                       </form>
-                    )}
+                    ) : null}
                   </>
                 )}
               </>

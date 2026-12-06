@@ -3,11 +3,18 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { createClient } from "@/utils/supabase/server";
-import { classifyAuthError, type AuthActionResult, type AuthErrorDetails } from "@/utils/authErrors";
+import {
+  classifyAuthError,
+  extractRetryAfterSeconds,
+  isRepeatedSignupResponse,
+  type AuthActionResult,
+} from "@/utils/authErrors";
+import { sanitizeRelativeRedirect } from "@/utils/safeRedirect";
+import { MIN_NEW_PASSWORD_LENGTH } from "@/utils/passwordStrength";
 
 export async function login(formData: FormData): Promise<AuthActionResult> {
   const supabase = await createClient();
-  const next = (formData.get("next") as string) || "/dashboard";
+  const safeNext = sanitizeRelativeRedirect(formData.get("next") as string, "/dashboard");
 
   const email = ((formData.get("email") as string) || "").trim();
   const password = (formData.get("password") as string) || "";
@@ -25,14 +32,30 @@ export async function login(formData: FormData): Promise<AuthActionResult> {
     };
   }
 
+  // Enforce real Supabase TOTP MFA challenge when user has an enrolled AAL2 factor
+  try {
+    const { data: aalData } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+    if (aalData?.currentLevel === "aal1" && aalData?.nextLevel === "aal2") {
+      return {
+        success: false,
+        mfaRequired: true,
+        next: safeNext,
+      };
+    }
+  } catch {
+    // Proceed normally if MFA check is unavailable
+  }
+
   revalidatePath("/", "layout");
-  redirect(next);
+  redirect(safeNext);
 }
 
 export type SignupActionResult = {
   success: boolean;
   email?: string;
   message?: string;
+  code?: "user_already_exists" | "email_rate_limit" | "weak_password" | "invalid_input" | "error";
+  retryAfterSeconds?: number;
 };
 
 export async function signup(formData: FormData): Promise<SignupActionResult> {
@@ -42,10 +65,14 @@ export async function signup(formData: FormData): Promise<SignupActionResult> {
   const fullName = ((formData.get("full_name") as string) || "").trim();
 
   if (!email || !email.includes("@")) {
-    return { success: false, message: "Please provide a valid email address." };
+    return { success: false, code: "invalid_input", message: "Please provide a valid email address." };
   }
-  if (!password || password.length < 6) {
-    return { success: false, message: "Password must be at least 6 characters." };
+  if (!password || password.length < MIN_NEW_PASSWORD_LENGTH) {
+    return {
+      success: false,
+      code: "weak_password",
+      message: `Password must be at least ${MIN_NEW_PASSWORD_LENGTH} characters.`,
+    };
   }
 
   const { data, error } = await supabase.auth.signUp({
@@ -60,33 +87,69 @@ export async function signup(formData: FormData): Promise<SignupActionResult> {
 
   if (error) {
     const rawMsg = (error.message || "").toLowerCase();
-    let friendlyMessage = error.message || "Could not complete registration. Please try again.";
 
     if (
       rawMsg.includes("already registered") ||
       rawMsg.includes("already exists") ||
       error.code === "user_already_exists"
     ) {
-      friendlyMessage = "An account with this email address already exists. Please sign in instead.";
-    } else if (rawMsg.includes("password should be at least") || rawMsg.includes("weak_password")) {
-      friendlyMessage = "Password is too weak. Please use at least 6 characters with a combination of letters and numbers.";
-    } else if (rawMsg.includes("rate limit") || error.status === 429) {
-      friendlyMessage = "Too many sign-up attempts. Please wait a few moments before trying again.";
+      return {
+        success: false,
+        code: "user_already_exists",
+        email,
+        message: `An account with ${email} is already registered. Please sign in or reset your password instead.`,
+      };
+    }
+
+    if (rawMsg.includes("password should be at least") || rawMsg.includes("weak_password")) {
+      return {
+        success: false,
+        code: "weak_password",
+        message: "Password is too weak. Please use at least 6 characters with a combination of letters and numbers.",
+      };
+    }
+
+    if (
+      error.code === "over_email_send_rate_limit" ||
+      rawMsg.includes("only request this after") ||
+      rawMsg.includes("rate limit") ||
+      error.status === 429
+    ) {
+      const secs = extractRetryAfterSeconds(error) || 60;
+      return {
+        success: false,
+        code: "email_rate_limit",
+        email,
+        retryAfterSeconds: secs,
+        message: `A verification code was recently sent to ${email}. Please wait ${secs} seconds or enter the code already in your inbox.`,
+      };
     }
 
     return {
       success: false,
-      message: friendlyMessage,
+      code: "error",
+      message: error.message || "Could not complete registration. Please try again.",
     };
   }
 
-  // If user is already confirmed (e.g. autoconfirm enabled or identity already verified)
+  // If user is already confirmed (e.g. autoconfirm enabled)
   if (data.session) {
     revalidatePath("/", "layout");
     return {
       success: true,
       email,
       message: "signed_in",
+    };
+  }
+
+  // CRITICAL: Detect Supabase's silent repeated-signup response (already registered & confirmed)
+  // Supabase returns HTTP 200 with identities: [] and sends ZERO verification emails.
+  if (isRepeatedSignupResponse(data)) {
+    return {
+      success: false,
+      code: "user_already_exists",
+      email,
+      message: `An account with ${email} is already registered and verified. No verification code is needed—please sign in, continue with Google, or reset your password.`,
     };
   }
 
@@ -185,7 +248,7 @@ export async function verifySignupOtp(
     revalidatePath("/", "layout");
     return {
       success: true,
-      next: next || "/dashboard",
+      next: sanitizeRelativeRedirect(next, "/dashboard"),
     };
   } catch (err: any) {
     return {
@@ -195,7 +258,9 @@ export async function verifySignupOtp(
   }
 }
 
-export async function resendSignupOtp(email: string): Promise<{ success: boolean; message: string }> {
+export async function resendSignupOtp(
+  email: string
+): Promise<{ success: boolean; message: string; retryAfterSeconds?: number }> {
   const trimmed = email?.trim().toLowerCase();
   if (!trimmed || !trimmed.includes("@")) {
     return {
@@ -213,10 +278,17 @@ export async function resendSignupOtp(email: string): Promise<{ success: boolean
     });
 
     if (error) {
-      if (error.status === 429 || error.message?.toLowerCase().includes("rate")) {
+      if (
+        error.status === 429 ||
+        error.code === "over_email_send_rate_limit" ||
+        error.message?.toLowerCase().includes("rate") ||
+        error.message?.toLowerCase().includes("only request this after")
+      ) {
+        const secs = extractRetryAfterSeconds(error) || 60;
         return {
           success: false,
-          message: "A verification code was recently sent. Please wait a moment before requesting another.",
+          retryAfterSeconds: secs,
+          message: `A verification code was recently sent. Please wait ${secs} seconds before requesting another.`,
         };
       }
       return {
@@ -227,7 +299,8 @@ export async function resendSignupOtp(email: string): Promise<{ success: boolean
 
     return {
       success: true,
-      message: `A fresh 6-digit verification code has been sent to ${trimmed}.`,
+      retryAfterSeconds: 60,
+      message: `A fresh 6-digit verification code has been requested for ${trimmed}. Check your inbox and spam/junk folder.`,
     };
   } catch (err: any) {
     return {
@@ -352,7 +425,9 @@ export async function verifyRecoveryOtp(email: string, token: string): Promise<V
   }
 }
 
-export async function resendRecoveryOtp(email: string): Promise<{ success: boolean; message: string }> {
+export async function resendRecoveryOtp(
+  email: string
+): Promise<{ success: boolean; message: string; retryAfterSeconds?: number }> {
   const trimmed = email?.trim().toLowerCase();
   if (!trimmed || !trimmed.includes("@")) {
     return {
@@ -366,10 +441,17 @@ export async function resendRecoveryOtp(email: string): Promise<{ success: boole
     const { error } = await supabase.auth.resetPasswordForEmail(trimmed);
 
     if (error) {
-      if (error.status === 429 || error.message?.toLowerCase().includes("rate")) {
+      if (
+        error.status === 429 ||
+        error.code === "over_email_send_rate_limit" ||
+        error.message?.toLowerCase().includes("rate") ||
+        error.message?.toLowerCase().includes("only request this after")
+      ) {
+        const secs = extractRetryAfterSeconds(error) || 60;
         return {
           success: false,
-          message: "A password reset code was recently sent. Please wait a moment before requesting another.",
+          retryAfterSeconds: secs,
+          message: `A password reset code was recently sent. Please wait ${secs} seconds before requesting another.`,
         };
       }
       return {
@@ -380,7 +462,8 @@ export async function resendRecoveryOtp(email: string): Promise<{ success: boole
 
     return {
       success: true,
-      message: `A fresh 6-digit recovery code has been sent to ${trimmed}.`,
+      retryAfterSeconds: 60,
+      message: `A fresh 6-digit recovery code has been requested for ${trimmed}. Check your inbox and spam/junk folder.`,
     };
   } catch (err: any) {
     return {
@@ -395,10 +478,10 @@ export async function resetPassword(formData: FormData): Promise<{ success: bool
     const supabase = await createClient();
     const password = (formData.get("password") as string) || "";
 
-    if (!password || password.length < 6) {
+    if (!password || password.length < MIN_NEW_PASSWORD_LENGTH) {
       return {
         success: false,
-        message: "Password must be at least 6 characters long.",
+        message: `Password must be at least ${MIN_NEW_PASSWORD_LENGTH} characters long.`,
       };
     }
 

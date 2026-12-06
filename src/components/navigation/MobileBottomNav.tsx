@@ -8,7 +8,8 @@ import {
   Briefcase,
   FileText, 
   Bell, 
-  Settings 
+  Settings,
+  Sparkles 
 } from "lucide-react";
 import { useNotificationStore } from "@/store/useNotificationStore";
 
@@ -19,8 +20,8 @@ export default function MobileBottomNav() {
   const links = [
     { href: "/dashboard", icon: LayoutDashboard, label: "Home" },
     { href: "/jobs", icon: Search, label: "Jobs" },
+    { href: "/dashboard/coach", icon: Sparkles, label: "Coach" },
     { href: "/applications", icon: Briefcase, label: "Apps" },
-    { href: "/builder", icon: FileText, label: "Builder" },
     { href: "/dashboard/notifications", icon: Bell, label: "Inbox" },
   ];
 

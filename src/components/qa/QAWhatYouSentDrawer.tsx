@@ -115,13 +115,29 @@ export default function QAWhatYouSentDrawer({
                     <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest block mb-1">Calculated Experience</span>
                     <span className="font-bold text-slate-900 text-sm">{appTruth?.submittedExperienceYears || 0} years verified</span>
                   </div>
+
+                  {appTruth?.submittedExperienceRoles && appTruth.submittedExperienceRoles.length > 0 && (
+                    <div className="pt-2 border-t border-slate-100 space-y-2">
+                      <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest block">
+                        Submitted Experience Timeline
+                      </span>
+                      {appTruth.submittedExperienceRoles.map((role, idx) => (
+                        <div key={idx} className="text-xs">
+                          <span className="font-bold text-slate-800">{role.role}</span>
+                          <span className="text-slate-500">
+                            {" "}at {role.company}{role.dates ? ` (${role.dates})` : ""}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </div>
 
-              {/* Stated Logistics & Answers */}
+              {/* Stated Logistics & Answers (Truth Lock: never fabricate unstated facts) */}
               <div className="bg-slate-50 rounded-3xl p-5 border border-slate-100 space-y-3">
                 <h4 className="text-xs font-black uppercase tracking-widest text-slate-400">
-                  Stated Logistics & Application Answers
+                  Stated Logistics &amp; Application Answers
                 </h4>
 
                 <div className="grid grid-cols-2 gap-3">
@@ -132,17 +148,19 @@ export default function QAWhatYouSentDrawer({
 
                   <div className="bg-white p-3.5 rounded-2xl border border-slate-100">
                     <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest block">Notice Period</span>
-                    <span className="text-xs font-bold text-slate-800">{appTruth?.statedNoticePeriod || "Immediate / Standard"}</span>
+                    <span className="text-xs font-bold text-slate-800">{appTruth?.statedNoticePeriod || "Not specified"}</span>
                   </div>
 
                   <div className="bg-white p-3.5 rounded-2xl border border-slate-100">
                     <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest block">Work Authorization</span>
-                    <span className="text-xs font-bold text-slate-800">{appTruth?.statedWorkAuthorization || "Authorized"}</span>
+                    <span className="text-xs font-bold text-slate-800">{appTruth?.statedWorkAuthorization || "Not specified"}</span>
                   </div>
 
                   <div className="bg-white p-3.5 rounded-2xl border border-slate-100">
-                    <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest block">Availability</span>
-                    <span className="text-xs font-bold text-slate-800">{appTruth?.statedAvailability || "Standard"}</span>
+                    <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest block">Relocation / Availability</span>
+                    <span className="text-xs font-bold text-slate-800">
+                      {appTruth?.statedRelocation || appTruth?.statedAvailability || "Not specified"}
+                    </span>
                   </div>
                 </div>
 
@@ -160,7 +178,7 @@ export default function QAWhatYouSentDrawer({
               </div>
 
               {/* Profile Divergences (if live profile changed) */}
-              {divergences && (divergences.newSkillsAddedSinceSubmission.length > 0 || divergences.experienceYearsDiff > 0) && (
+              {divergences && (divergences.newSkillsAddedSinceSubmission.length > 0 || divergences.experienceYearsDiff > 0 || divergences.salaryRangeChanged) && (
                 <div className="bg-amber-50/60 border border-amber-200/80 rounded-3xl p-5 space-y-3">
                   <div className="flex items-center gap-2 text-amber-900 font-bold text-xs">
                     <AlertTriangle className="w-4 h-4 text-amber-600" />
@@ -176,6 +194,11 @@ export default function QAWhatYouSentDrawer({
                     {divergences.newSkillsAddedSinceSubmission.length > 0 && (
                       <p>
                         • New skills added to profile: <span className="font-semibold">{divergences.newSkillsAddedSinceSubmission.join(", ")}</span>.
+                      </p>
+                    )}
+                    {divergences.salaryRangeChanged && (
+                      <p>
+                        • Your current salary expectation differs from what was stated on this application. Keep your original figure in mind when negotiating.
                       </p>
                     )}
                   </div>

@@ -1,4 +1,4 @@
-import type { ApplicationQAContext, QAStageType } from "@shared/types/qa";
+import type { ApplicationQAContext, QAStageType, RoundLearningSummary } from "@shared/types/qa";
 
 /**
  * Infers candidate seniority level based on work experience history and roles.
@@ -32,7 +32,8 @@ export function inferCandidateSeniority(context: ApplicationQAContext): "junior"
  */
 export function buildQAPrompt(
   context: ApplicationQAContext,
-  stageType: QAStageType = "application"
+  stageType: QAStageType = "application",
+  roundLearning?: RoundLearningSummary | null
 ): string {
   const seniority = inferCandidateSeniority(context);
 
@@ -146,6 +147,33 @@ ${JSON.stringify(jobData, null, 2)}
 ${JSON.stringify(candidateData, null, 2)}
 </UNTRUSTED_CANDIDATE_RESUME>
 ======================================================================
+${
+  roundLearning &&
+  (roundLearning.actualQuestions.length > 0 || roundLearning.feeling)
+    ? `
+======================================================================
+<PREVIOUS_ROUND_LEARNING>
+${JSON.stringify(
+  {
+    previousRound: roundLearning.previousRoundTitle,
+    candidateFeeling: roundLearning.feeling,
+    struggledTopics: roundLearning.struggledTopics.slice(0, 5),
+    wellHandledTopics: roundLearning.wellHandledTopics.slice(0, 5),
+    previouslyAskedQuestions: roundLearning.actualQuestions
+      .slice(0, 6)
+      .map((q) => q.question_text),
+    nextRoundPriorities: roundLearning.nextRoundPriorities,
+  },
+  null,
+  2
+)}
+</PREVIOUS_ROUND_LEARNING>
+INSTRUCTION FOR PREVIOUS ROUND LEARNING:
+- Include targeted deeper follow-up preparation for any \`struggledTopics\` so the candidate fixes weak spots.
+- Do NOT repeat basic questions already covered in \`wellHandledTopics\` or \`previouslyAskedQuestions\`; instead progress to the next level of rigor for the current stage.
+======================================================================`
+    : ""
+}
 
 ======================================================================
 REQUIRED JSON OUTPUT FORMAT

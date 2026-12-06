@@ -320,7 +320,9 @@ async function runTests() {
   console.log("=========================================\n");
 }
 
-runTests().catch((err) => {
-  console.error("Test execution failed:", err);
-  process.exit(1);
+import { describe, it } from "vitest";
+describe("Phase 7: Career Story Bank & Learning", () => {
+  it("passes all story bank assertions", async () => {
+    await runTests();
+  });
 });

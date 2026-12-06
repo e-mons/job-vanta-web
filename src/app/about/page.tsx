@@ -45,7 +45,7 @@ const values = [
 export default function AboutPage() {
   return (
     <main className="min-h-screen bg-white">
-      <Navbar />
+      <Navbar isDark={true} />
       
       {/* Hero Section */}
       <section className="pt-40 pb-24 relative overflow-hidden">

@@ -1,14 +1,28 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextResponse } from "next/server";
 import { createClient } from "@/utils/supabase/server";
 import { SupportTicketService } from "@/services/support/supportTicketService";
+import { createUserRateLimiter } from "@/utils/resumeEditorAi";
 
-export async function GET(req: NextRequest) {
+const activeTicketLimiter = createUserRateLimiter(60, 60_000);
+
+export async function GET() {
   try {
     const supabase = await createClient();
-    const { data: { user }, error: authError } = await supabase.auth.getUser();
+    const {
+      data: { user },
+      error: authError,
+    } = await supabase.auth.getUser();
 
     if (authError || !user) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    const rate = activeTicketLimiter.check(user.id);
+    if (!rate.allowed) {
+      return NextResponse.json(
+        { error: "Too many requests. Please try again shortly." },
+        { status: 429, headers: { "Retry-After": String(rate.retryAfterSec) } }
+      );
     }
 
     const { ticket, messages } = await SupportTicketService.getActiveUserTicket(user.id);
@@ -18,10 +32,10 @@ export async function GET(req: NextRequest) {
       ticket,
       messages,
     });
-  } catch (err: any) {
+  } catch (err: unknown) {
     console.error("Fetch active support ticket error:", err);
     return NextResponse.json(
-      { error: err.message || "Failed to fetch active ticket" },
+      { error: "Failed to fetch active ticket" },
       { status: 500 }
     );
   }

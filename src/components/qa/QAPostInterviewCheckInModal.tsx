@@ -1,14 +1,17 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { X, Sparkles, CheckCircle2, MessageSquare, Plus, Trash2, Send, Smile, Meh, Frown } from "lucide-react";
+import { toast } from "sonner";
+import { X, MessageSquare, Plus, Trash2, Send, Smile, Meh, Frown, Sparkles } from "lucide-react";
+import type { RoundLearningSummary } from "@shared/types/qa";
 
 interface QAPostInterviewCheckInModalProps {
   isOpen: boolean;
   onClose: () => void;
   applicationId: string;
   stageId?: string | null;
+  roundLearning?: RoundLearningSummary | null;
   onComplete?: () => void;
 }
 
@@ -17,6 +20,7 @@ export default function QAPostInterviewCheckInModal({
   onClose,
   applicationId,
   stageId,
+  roundLearning,
   onComplete,
 }: QAPostInterviewCheckInModalProps) {
   const [feeling, setFeeling] = useState<"good" | "okay" | "difficult">("good");
@@ -25,6 +29,14 @@ export default function QAPostInterviewCheckInModal({
   ]);
   const [notes, setNotes] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (isOpen) {
+      setFeeling("good");
+      setQuestions([{ text: "", difficulty: "neutral" }]);
+      setNotes("");
+    }
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -46,7 +58,7 @@ export default function QAPostInterviewCheckInModal({
     setIsSubmitting(true);
     try {
       // 1. Submit Interview Check-in
-      await fetch("/api/qa/interview/checkin", {
+      const checkinRes = await fetch("/api/qa/interview/checkin", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -56,11 +68,15 @@ export default function QAPostInterviewCheckInModal({
           notes: notes.trim() || null,
         }),
       });
+      if (!checkinRes.ok) {
+        const errJson = await checkinRes.json().catch(() => ({}));
+        throw new Error(errJson.error || "Failed to save interview check-in");
+      }
 
       // 2. Submit actually asked questions
-      const validQuestions = questions.filter((q) => q.text.trim().length > 0);
+      const validQuestions = questions.filter((q) => q.text.trim().length >= 3);
       for (const q of validQuestions) {
-        await fetch("/api/qa/interview/actual-questions", {
+        const qRes = await fetch("/api/qa/interview/actual-questions", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -70,12 +86,18 @@ export default function QAPostInterviewCheckInModal({
             difficultyRating: q.difficulty,
           }),
         });
+        if (!qRes.ok) {
+          const errJson = await qRes.json().catch(() => ({}));
+          throw new Error(errJson.error || "Failed to record an actual interview question");
+        }
       }
 
+      toast.success("Interview logged! Your learnings will guide your next round.");
       if (onComplete) onComplete();
       onClose();
-    } catch (err) {
+    } catch (err: any) {
       console.error("Interview check-in submit error:", err);
+      toast.error(err?.message || "Could not save check-in. Please try again.");
     } finally {
       setIsSubmitting(false);
     }
@@ -114,6 +136,41 @@ export default function QAPostInterviewCheckInModal({
 
           {/* Body */}
           <div className="p-6 sm:p-8 overflow-y-auto space-y-6 flex-1 text-left">
+            {/* Previously Logged Round Insights (if any) */}
+            {roundLearning && roundLearning.actualQuestions.length > 0 && (
+              <div className="p-4 rounded-2xl bg-indigo-50/60 border border-indigo-100 space-y-2">
+                <div className="flex items-center gap-1.5 text-[10px] font-black uppercase tracking-widest text-indigo-700">
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>Previously Logged ({roundLearning.actualQuestions.length})</span>
+                </div>
+                <div className="space-y-1.5">
+                  {roundLearning.actualQuestions.slice(0, 4).map((aq) => (
+                    <div
+                      key={aq.id}
+                      className="flex items-center justify-between gap-2 text-xs bg-white/80 rounded-xl px-3 py-2 border border-indigo-100/70"
+                    >
+                      <span className="font-medium text-slate-800 line-clamp-1">{aq.question_text}</span>
+                      <span
+                        className={`px-2 py-0.5 rounded-md text-[10px] font-bold shrink-0 ${
+                          aq.difficulty_rating === "struggled"
+                            ? "bg-rose-100 text-rose-700"
+                            : aq.difficulty_rating === "handled_well"
+                              ? "bg-emerald-100 text-emerald-700"
+                              : "bg-slate-100 text-slate-600"
+                        }`}
+                      >
+                        {aq.difficulty_rating === "struggled"
+                          ? "Struggled"
+                          : aq.difficulty_rating === "handled_well"
+                            ? "Handled Well"
+                            : "Neutral"}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {/* Question 1: How did it go? */}
             <div className="space-y-3">
               <label className="text-xs font-black uppercase tracking-widest text-slate-400 block">

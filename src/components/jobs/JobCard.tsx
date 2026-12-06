@@ -92,7 +92,7 @@ export default function JobCard({
   applicationStatus,
   onResolveMissing,
 }: JobCardProps) {
-  const { saveJob, unsaveJob, savedJobs, savedJobIds } = useJobStore();
+  const { saveJob, unsaveJob, savedJobs, savedJobIds, setSelectedJob } = useJobStore();
   const { isPremium } = useSubscriptionStore();
   const globalResumeSkills = useResumeStore((s) => s.data.skills);
   const [isUpgradeModalOpen, setIsUpgradeModalOpen] = useState(false);
@@ -106,20 +106,63 @@ export default function JobCard({
   const canonicalStatus = mapToCanonicalStatus(currentAppStatus);
   const statusMeta = getApplicationStatusMeta(canonicalStatus);
 
-  // Match score determination (from DB or fallback computed)
-  const matchPercentage = useMemo(() => {
-    if (job.match_score && job.match_score > 0) return job.match_score;
-    if (job.matchScore && job.matchScore > 0) return job.matchScore;
+  // Authentic compatibility score (null when unscored / no resume available)
+  const matchPercentage = useMemo<number | null>(() => {
+    if (typeof job.match_score === "number" && job.match_score > 0) {
+      return Math.min(100, Math.round(job.match_score));
+    }
+    if (typeof job.matchScore === "number" && job.matchScore > 0) {
+      return Math.min(100, Math.round(job.matchScore));
+    }
+    return null;
+  }, [job.match_score, job.matchScore]);
 
-    const skillsToMatch = matchSkills || globalResumeSkills || [];
-    const jobTags = job.tags || job.skills || [];
-    if (!jobTags.length || !skillsToMatch.length) return 82;
+  const scoreTheme = useMemo(() => {
+    if (matchPercentage === null) {
+      return {
+        text: "text-indigo-600",
+        pill: "bg-indigo-50 text-indigo-700 border-indigo-200",
+        bar: "bg-indigo-500",
+        label: "Score Fit",
+      };
+    }
+    if (matchPercentage >= 82) {
+      return {
+        text: "text-emerald-600",
+        pill: "bg-emerald-50 text-emerald-700 border-emerald-200",
+        bar: "bg-gradient-to-r from-emerald-500 to-teal-500",
+        label: job.compatibilityVerdict || "Strong Match",
+      };
+    }
+    if (matchPercentage >= 68) {
+      return {
+        text: "text-blue-600",
+        pill: "bg-blue-50 text-blue-700 border-blue-200",
+        bar: "bg-gradient-to-r from-blue-500 to-indigo-500",
+        label: job.compatibilityVerdict || "Good Fit",
+      };
+    }
+    if (matchPercentage >= 50) {
+      return {
+        text: "text-amber-600",
+        pill: "bg-amber-50 text-amber-700 border-amber-200",
+        bar: "bg-gradient-to-r from-amber-400 to-orange-500",
+        label: job.compatibilityVerdict || "Stretch Role",
+      };
+    }
+    return {
+      text: "text-rose-600",
+      pill: "bg-rose-50 text-rose-700 border-rose-200",
+      bar: "bg-gradient-to-r from-rose-500 to-pink-500",
+      label: job.compatibilityVerdict || "Low Match",
+    };
+  }, [matchPercentage, job.compatibilityVerdict]);
 
-    const resumeSet = new Set(skillsToMatch.map((s) => s.toLowerCase().trim()));
-    const matches = jobTags.filter((s) => resumeSet.has(s.toLowerCase().trim()));
-    const ratio = matches.length / Math.max(jobTags.length, 1);
-    return Math.min(98, Math.max(70, Math.round(70 + ratio * 28)));
-  }, [job.match_score, job.matchScore, job.tags, job.skills, globalResumeSkills, matchSkills]);
+  const handleOpenDetails = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    setSelectedJob(job);
+    router.push(`/jobs/${job.id}`);
+  };
 
   const platformKey = (job.platform?.toLowerCase() || "greenhouse") as keyof typeof PLATFORM_CONFIG;
   const platform = PLATFORM_CONFIG[platformKey] || PLATFORM_CONFIG.greenhouse;
@@ -288,33 +331,46 @@ export default function JobCard({
             )}
           </div>
 
-          {/* Fit Score & Mini Progress Bar */}
-          <div className="p-3 rounded-2xl bg-slate-50/80 border border-slate-200/70 space-y-1.5">
-            <div className="flex items-center justify-between text-xs font-black">
-              <div className="flex items-center gap-1.5 text-slate-700">
-                <Zap className="w-3.5 h-3.5 text-blue-600 fill-blue-600" />
-                <span>Profile Match</span>
+          {/* AI Compatibility Fit Score Section */}
+          {matchPercentage !== null ? (
+            <div
+              onClick={handleOpenDetails}
+              title="Inspect full AI compatibility breakdown"
+              className="p-3 rounded-2xl bg-slate-50/80 hover:bg-indigo-50/50 border border-slate-200/70 hover:border-indigo-200 space-y-1.5 transition-colors cursor-pointer"
+            >
+              <div className="flex items-center justify-between gap-2 text-xs font-black">
+                <div className="flex items-center gap-1.5 text-slate-700 min-w-0">
+                  <Zap className={`w-3.5 h-3.5 shrink-0 ${scoreTheme.text} fill-current`} />
+                  <span className="truncate">
+                    {job.isAiScored ? "AI Compatibility" : "Fit Score"}
+                  </span>
+                  <span className={`px-1.5 py-0.5 rounded-md text-[9px] font-black uppercase tracking-wider border ${scoreTheme.pill}`}>
+                    {scoreTheme.label}
+                  </span>
+                </div>
+                <span className={`${scoreTheme.text} shrink-0`}>{matchPercentage}%</span>
               </div>
-              <span className={
-                matchPercentage >= 85 ? "text-emerald-600" : matchPercentage >= 75 ? "text-blue-600" : "text-amber-600"
-              }>
-                {matchPercentage}% Match
-              </span>
-            </div>
 
-            <div className="w-full h-1.5 rounded-full bg-slate-200 overflow-hidden">
-              <div
-                className={`h-full rounded-full transition-all duration-500 ${
-                  matchPercentage >= 85
-                    ? "bg-gradient-to-r from-blue-500 to-emerald-500"
-                    : matchPercentage >= 75
-                    ? "bg-gradient-to-r from-blue-500 to-indigo-500"
-                    : "bg-gradient-to-r from-amber-400 to-orange-500"
-                }`}
-                style={{ width: `${matchPercentage}%` }}
-              />
+              <div className="w-full h-1.5 rounded-full bg-slate-200 overflow-hidden">
+                <div
+                  className={`h-full rounded-full transition-all duration-500 ${scoreTheme.bar}`}
+                  style={{ width: `${matchPercentage}%` }}
+                />
+              </div>
             </div>
-          </div>
+          ) : (
+            <button
+              type="button"
+              onClick={handleOpenDetails}
+              className="w-full p-2.5 px-3 rounded-2xl bg-indigo-50/80 hover:bg-indigo-100/70 border border-indigo-200/80 flex items-center justify-between text-xs font-black text-indigo-700 transition-colors cursor-pointer"
+            >
+              <span className="flex items-center gap-1.5">
+                <Sparkles className="w-3.5 h-3.5 text-indigo-600" />
+                <span>Score AI Fit</span>
+              </span>
+              <ArrowRight className="w-3.5 h-3.5 text-indigo-500" />
+            </button>
+          )}
 
         </div>
 

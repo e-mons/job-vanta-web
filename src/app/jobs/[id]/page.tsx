@@ -25,14 +25,17 @@ import {
   Info,
   Heart,
   Loader2,
-  FileText
+  FileText,
+  Mail
 } from "lucide-react";
-import { useJobStore } from "@/store/useJobStore";
+import { useJobStore, Job, JobCompatibilityAnalysis } from "@/store/useJobStore";
 import { useResumeStore, UserResume } from "@/store/useResumeStore";
 import { useSubscriptionStore } from "@/store/useSubscription";
+import { buildJobApplicationEmail, buildJobSharePayload } from "@/utils/jobDetailsHelpers";
 import { Skeleton } from "@/components/ui/Skeleton";
 import MobileBottomNav from "@/components/navigation/MobileBottomNav";
 import CompanyLogo from "@/components/jobs/CompanyLogo";
+import JobCompatibilityCard from "@/components/jobs/JobCompatibilityCard";
 import { toast } from "sonner";
 import { createClient } from "@/utils/supabase/client";
 import UpgradeModal from "@/components/shared/UpgradeModal";
@@ -42,14 +45,18 @@ export default function JobDetailsPage() {
   const params = useParams();
   const router = useRouter();
   const { id } = params;
-  const { selectedJob, savedJobIds, saveJob, unsaveJob, fetchSavedJobs } = useJobStore();
+  const { selectedJob, savedJobIds, saveJob, unsaveJob, fetchSavedJobs, setSelectedJob } = useJobStore();
   const { userResumes, fetchUserResumes } = useResumeStore();
-  const { isPremium, getPlanTier } = useSubscriptionStore();
+  const { isPremium, getPlanTier, usage, fetchUsage } = useSubscriptionStore();
   const planTier = getPlanTier();
+  const isFreeLimitReached =
+    planTier === "free" &&
+    (usage?.usage?.aiAppliesRemainingToday === 0 || (usage?.usage?.aiAppliesUsedToday ?? 0) >= 3);
   const [isTogglingSave, setIsTogglingSave] = useState(false);
   const [selectedResume, setSelectedResume] = useState<UserResume | null>(null);
   const [isApplyModalOpen, setIsApplyModalOpen] = useState(false);
   const [isUpgradeModalOpen, setIsUpgradeModalOpen] = useState(false);
+  const [isFetchingFallback, setIsFetchingFallback] = useState(!selectedJob && Boolean(id));
 
   const isSaved = selectedJob 
     ? savedJobIds.has(selectedJob.id) || (selectedJob.applyLink && savedJobIds.has(selectedJob.applyLink))
@@ -76,12 +83,101 @@ export default function JobDetailsPage() {
   useEffect(() => {
     fetchSavedJobs();
     fetchUserResumes();
-  }, [fetchSavedJobs, fetchUserResumes]);
+    fetchUsage();
+  }, [fetchSavedJobs, fetchUserResumes, fetchUsage]);
 
-  // Auto-select first resume when resumes load
+  // Fallback to Supabase (`saved_jobs` and `jobs`) on page refresh or direct notification/deep-link
+  useEffect(() => {
+    const jobIdStr = typeof id === "string" ? id : Array.isArray(id) ? id[0] : "";
+    if (!jobIdStr) return;
+    if (selectedJob && selectedJob.id === jobIdStr) {
+      setIsFetchingFallback(false);
+      return;
+    }
+
+    let isMounted = true;
+    setIsFetchingFallback(true);
+
+    (async () => {
+      try {
+        const supabase = createClient();
+        const {
+          data: { user },
+        } = await supabase.auth.getUser();
+        if (!user) return;
+
+        // 1. Check saved_jobs by row id or metadata->id
+        const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(jobIdStr);
+        const savedQuery = supabase
+          .from("saved_jobs")
+          .select("metadata")
+          .eq("user_id", user.id);
+
+        const { data: savedRow } = isUuid
+          ? await savedQuery.or(`id.eq.${jobIdStr},metadata->>id.eq.${jobIdStr}`).limit(1).maybeSingle()
+          : await savedQuery.eq("metadata->>id", jobIdStr).limit(1).maybeSingle();
+
+        if (savedRow?.metadata && isMounted) {
+          setSelectedJob(savedRow.metadata as Job);
+          return;
+        }
+
+        // 2. Check cached jobs table when id is UUID
+        if (isUuid) {
+          const { data: dbJob } = await supabase
+            .from("jobs")
+            .select("*")
+            .eq("user_id", user.id)
+            .eq("id", jobIdStr)
+            .maybeSingle();
+
+          if (dbJob && isMounted) {
+            setSelectedJob({
+              id: dbJob.id,
+              title: dbJob.title,
+              company: dbJob.company,
+              companyLogo: dbJob.company_logo || null,
+              company_logo: dbJob.company_logo || null,
+              location: dbJob.location || "Remote",
+              isRemote: dbJob.location?.toLowerCase().includes("remote") ?? true,
+              salary: dbJob.salary || null,
+              applyLink: dbJob.job_url || "",
+              job_url: dbJob.job_url || "",
+              source_url: dbJob.source_url || null,
+              description: dbJob.description || "",
+              type: dbJob.job_type || "Full-time",
+              job_type: dbJob.job_type || "Full-time",
+              experience_level: dbJob.experience_level || null,
+              source: dbJob.platform || "Verified",
+              platform: dbJob.platform,
+              postedAt: dbJob.fetched_at || dbJob.created_at || new Date().toISOString(),
+              fetched_at: dbJob.fetched_at,
+              skills: Array.isArray(dbJob.tags) ? dbJob.tags : [],
+              tags: Array.isArray(dbJob.tags) ? dbJob.tags : [],
+              match_score: typeof dbJob.match_score === "number" && dbJob.match_score > 0 ? dbJob.match_score : null,
+              matchScore: typeof dbJob.match_score === "number" && dbJob.match_score > 0 ? dbJob.match_score : null,
+              saved_status: dbJob.saved_status,
+              applied_status: dbJob.applied_status,
+            });
+          }
+        }
+      } catch (err) {
+        console.warn("[Web JobDetails] Fallback load warning:", err);
+      } finally {
+        if (isMounted) setIsFetchingFallback(false);
+      }
+    })();
+
+    return () => {
+      isMounted = false;
+    };
+  }, [id, selectedJob, setSelectedJob]);
+
+  // Auto-select primary resume when resumes load
   useEffect(() => {
     if (userResumes.length > 0 && !selectedResume) {
-      setSelectedResume(userResumes[0]);
+      const primary = userResumes.find((r) => r.is_primary) || userResumes[0];
+      setSelectedResume(primary);
     }
   }, [userResumes, selectedResume]);
 
@@ -120,6 +216,83 @@ export default function JobDetailsPage() {
     const targetResumeId = selectedResume?.id || (userResumes[0]?.id ?? "");
     router.push(`/cover-letter/builder?jobId=${selectedJob.id}&resumeId=${targetResumeId}`);
   };
+
+  const handleShareJob = async () => {
+    if (!selectedJob) return;
+    const payload = buildJobSharePayload(
+      selectedJob,
+      typeof window !== "undefined" ? window.location.origin : "https://www.jobvanta.ai"
+    );
+    try {
+      if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
+        await navigator.share({
+          title: payload.title,
+          text: payload.text,
+          url: payload.url,
+        });
+        return;
+      }
+      await navigator.clipboard.writeText(payload.url);
+      toast.success("Job link copied to clipboard!");
+    } catch (err: any) {
+      if (err?.name === "AbortError") return;
+      try {
+        await navigator.clipboard.writeText(payload.url);
+        toast.success("Job link copied to clipboard!");
+      } catch {
+        toast.error("Could not share job link.");
+      }
+    }
+  };
+
+  const handleEmailApply = () => {
+    if (!selectedJob) return;
+    const emailDraft = buildJobApplicationEmail(selectedJob, selectedResume);
+    if (!emailDraft.isVerifiedRecipient) {
+      toast.info(
+        `Opened draft to ${emailDraft.recipient}. Double-check the employer's hiring address before sending.`
+      );
+    }
+    window.location.href = emailDraft.mailtoUrl;
+  };
+
+  const handleDiscussWithCoach = (analysis: JobCompatibilityAnalysis | null) => {
+    if (!selectedJob) return;
+    const qs = new URLSearchParams();
+    qs.set("mode", "role_specific");
+    qs.set("jobId", selectedJob.id);
+    qs.set("jobTitle", selectedJob.title);
+    qs.set("jobCompany", selectedJob.company);
+    if (selectedJob.applyLink || selectedJob.job_url) {
+      qs.set("jobUrl", selectedJob.applyLink || selectedJob.job_url || "");
+    }
+    if (selectedResume?.id) {
+      qs.set("resumeId", selectedResume.id);
+    }
+    if (analysis) {
+      qs.set("overallScore", String(analysis.overallScore));
+      if (analysis.missingSkills?.length) {
+        qs.set("missingSkills", analysis.missingSkills.slice(0, 6).join(", "));
+      }
+    }
+    router.push(`/dashboard/coach?${qs.toString()}`);
+  };
+
+  if (isFetchingFallback) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-8">
+        <div className="w-full max-w-2xl bg-white rounded-3xl border border-slate-200 p-8 space-y-5 shadow-sm">
+          <div className="flex items-center gap-3">
+            <Loader2 className="w-5 h-5 text-blue-600 animate-spin" />
+            <p className="text-sm font-black text-slate-900">Loading verified job details...</p>
+          </div>
+          <Skeleton className="h-8 w-2/3 rounded-xl" />
+          <Skeleton className="h-4 w-1/2 rounded-xl" />
+          <Skeleton className="h-40 w-full rounded-2xl" />
+        </div>
+      </div>
+    );
+  }
 
   if (!selectedJob) {
     return (
@@ -161,7 +334,17 @@ export default function JobDetailsPage() {
             </Link>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2.5">
+             <button
+               type="button"
+               onClick={handleShareJob}
+               className="flex items-center gap-2 px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-slate-700 hover:border-blue-300 hover:text-blue-600 hover:bg-blue-50/40 text-xs font-black transition-all cursor-pointer"
+               title="Share job opportunity"
+             >
+               <Share2 className="w-4 h-4" />
+               <span className="hidden sm:inline">Share</span>
+             </button>
+
              <button
                onClick={handleToggleSave}
                disabled={isTogglingSave}
@@ -179,8 +362,8 @@ export default function JobDetailsPage() {
                <span>{isSaved ? "Saved" : "Save Job"}</span>
              </button>
 
-             <div className="h-6 w-px bg-slate-200 mx-1" />
-             <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-blue-50 border border-blue-100 text-blue-600 text-[10px] font-black uppercase tracking-wider">
+             <div className="h-6 w-px bg-slate-200 mx-1 hidden sm:block" />
+             <div className="hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-xl bg-blue-50 border border-blue-100 text-blue-600 text-[10px] font-black uppercase tracking-wider">
                <ShieldCheck className="w-3.5 h-3.5" />
                Verified Opportunity
              </div>
@@ -233,7 +416,7 @@ export default function JobDetailsPage() {
 
               <div className="grid grid-cols-2 md:grid-cols-4 gap-3 pt-2 border-t border-slate-100">
                 {[
-                  { icon: <DollarSign className="w-3.5 h-3.5" />, label: "Salary", value: selectedJob.salary || "Competitive", color: "text-emerald-600", bg: "bg-emerald-50" },
+                  { icon: <DollarSign className="w-3.5 h-3.5" />, label: "Salary", value: selectedJob.salary || "Not disclosed", color: "text-emerald-600", bg: "bg-emerald-50" },
                   { icon: <Briefcase className="w-3.5 h-3.5" />, label: "Type", value: selectedJob.type, color: "text-blue-600", bg: "bg-blue-50" },
                   { icon: <Globe className="w-3.5 h-3.5" />, label: "Workplace", value: selectedJob.isRemote ? "100% Remote" : "On-site / Hybrid", color: "text-indigo-600", bg: "bg-indigo-50" },
                   { icon: <Calendar className="w-3.5 h-3.5" />, label: "Status", value: "Actively Hiring", color: "text-rose-600", bg: "bg-rose-50" },
@@ -249,28 +432,16 @@ export default function JobDetailsPage() {
               </div>
             </section>
 
-            {/* Direct AI Action Card */}
-            <section className="p-6 sm:p-7 rounded-3xl bg-gradient-to-r from-blue-600 via-indigo-600 to-purple-600 text-white shadow-xl shadow-blue-500/10 flex flex-col sm:flex-row items-center justify-between gap-5">
-              <div className="flex items-center gap-4">
-                <div className="w-12 h-12 rounded-2xl bg-white/20 backdrop-blur-md flex items-center justify-center text-white shrink-0">
-                  <Sparkles className="w-6 h-6 text-yellow-300" />
-                </div>
-                <div>
-                  <h3 className="text-base sm:text-lg font-black tracking-tight text-white">
-                    Tailor Your Application in 1 Click
-                  </h3>
-                  <p className="text-xs text-blue-100 font-medium mt-0.5">
-                    Align your experience bullets and skills directly to this role in the Live Resume Builder.
-                  </p>
-                </div>
-              </div>
-              <button
-                onClick={handleTailorResume}
-                className="px-5 py-3 rounded-2xl bg-white text-blue-700 font-black text-xs hover:bg-blue-50 transition-all shrink-0 shadow-md cursor-pointer hover:scale-[1.02] active:scale-[0.98]"
-              >
-                Tailor Resume Now &rarr;
-              </button>
-            </section>
+            {/* Live AI Compatibility Score & Breakdown Card */}
+            <JobCompatibilityCard
+              job={selectedJob}
+              resumes={userResumes}
+              selectedResume={selectedResume}
+              onSelectResume={setSelectedResume}
+              onTailorResume={handleTailorResume}
+              onDiscussWithCoach={handleDiscussWithCoach}
+              onCreateResume={() => router.push("/builder/options")}
+            />
 
             {/* Main Content: About Role, Responsibilities, Qualifications */}
             <div className="space-y-6">
@@ -338,10 +509,10 @@ export default function JobDetailsPage() {
                 </div>
 
                 <div className="space-y-3">
-                  {/* ⚡ 1-Tap Auto Apply */}
+                  {/* ⚡ 1-Tap Auto Apply (honors Starter 3 free trial applies!) */}
                   <button 
                     onClick={() => {
-                      if (planTier === 'free') {
+                      if (isFreeLimitReached) {
                         setIsUpgradeModalOpen(true);
                       } else {
                         setIsApplyModalOpen(true);
@@ -369,6 +540,16 @@ export default function JobDetailsPage() {
                   >
                     <Sparkles className="w-3.5 h-3.5 text-indigo-600" />
                     <span>Generate Cover Letter</span>
+                  </button>
+
+                  {/* Email Hiring Team */}
+                  <button
+                    type="button"
+                    onClick={handleEmailApply}
+                    className="w-full py-3 px-4 rounded-2xl bg-slate-50 hover:bg-slate-100 text-slate-700 font-bold text-xs transition-all flex items-center justify-center gap-2 border border-slate-200 cursor-pointer"
+                  >
+                    <Mail className="w-3.5 h-3.5 text-slate-500" />
+                    <span>Email Hiring Team</span>
                   </button>
 
                   {/* Interview Preparation Link */}

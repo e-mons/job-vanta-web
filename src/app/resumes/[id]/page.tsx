@@ -48,6 +48,39 @@ export default function ResumeViewPage({ params }: ResumeViewProps) {
   const [missingFieldValues, setMissingFieldValues] = useState<Record<string, string>>({});
   const [isSubmittingMissing, setIsSubmittingMissing] = useState(false);
   const [isDoneSubmitting, setIsDoneSubmitting] = useState(false);
+  const [exportingFormat, setExportingFormat] = useState<'pdf' | 'docx' | null>(null);
+
+  const handleDownloadFile = async (format: 'pdf' | 'docx') => {
+    if (!resume) return;
+    setExportingFormat(format);
+    try {
+      const url = `/api/resume/export?id=${encodeURIComponent(resume.id)}&templateId=${encodeURIComponent(resume.template_id || 'modern')}&format=${format}`;
+      const res = await fetch(url);
+      if (!res.ok) {
+        let msg = `Failed to export ${format.toUpperCase()}`;
+        try {
+          const body = await res.json();
+          if (body?.error) msg = body.error;
+        } catch {}
+        throw new Error(msg);
+      }
+      const blob = await res.blob();
+      const dlUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = dlUrl;
+      const safeTitle = (resume.title || 'Resume').replace(/[^a-zA-Z0-9._-]+/g, '_');
+      a.download = `${safeTitle}.${format}`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(dlUrl);
+      toast.success(`Downloaded ${format.toUpperCase()} successfully!`);
+    } catch (err: any) {
+      toast.error(err?.message || `Failed to export ${format.toUpperCase()}`);
+    } finally {
+      setExportingFormat(null);
+    }
+  };
 
   const router = useRouter();
   const supabase = createClient();
@@ -170,6 +203,9 @@ export default function ResumeViewPage({ params }: ResumeViewProps) {
   const skillsList = content.skills || [];
   const projectsList = content.projects || [];
   const certsList = content.certifications || [];
+  const languagesList = content.languages || [];
+  const interestsList = content.interests || [];
+  const referencesList = content.references || [];
 
   const missingFieldsList: FormFieldDefinition[] = application?.missing_fields || [];
   const hasMissingFields = application && application.status === "missing_info" && missingFieldsList.length > 0;
@@ -210,13 +246,33 @@ export default function ResumeViewPage({ params }: ResumeViewProps) {
               <span>Edit in Builder</span>
             </Link>
 
-            <Link
-              href={`/preview/${resume.id}`}
-              className="flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs shadow-md shadow-blue-600/20 transition-all"
+            <button
+              type="button"
+              onClick={() => handleDownloadFile('docx')}
+              disabled={exportingFormat !== null}
+              className="flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 font-bold text-xs shadow-sm transition-all disabled:opacity-50"
             >
-              <Download className="w-3.5 h-3.5" />
-              <span>Preview & Export</span>
-            </Link>
+              {exportingFormat === 'docx' ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600" />
+              ) : (
+                <FileText className="w-3.5 h-3.5 text-indigo-600" />
+              )}
+              <span>Word (.docx)</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleDownloadFile('pdf')}
+              disabled={exportingFormat !== null}
+              className="flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs shadow-md shadow-blue-600/20 transition-all disabled:opacity-50"
+            >
+              {exportingFormat === 'pdf' ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Download className="w-3.5 h-3.5" />
+              )}
+              <span>Download PDF</span>
+            </button>
           </div>
         </div>
 
@@ -431,20 +487,30 @@ export default function ResumeViewPage({ params }: ResumeViewProps) {
             </h3>
             <div className="space-y-6">
               {experiences.map((exp: any, i: number) => (
-                <div key={i} className="space-y-2 pb-6 border-b border-slate-100 last:border-0 last:pb-0">
+                <div key={exp.id || i} className="space-y-2 pb-6 border-b border-slate-100 last:border-0 last:pb-0">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
-                    <h4 className="text-base font-black text-slate-900">{exp.role}</h4>
-                    <span className="text-xs font-bold text-slate-400 flex items-center gap-1.5">
-                      <Calendar className="w-3 h-3" />
-                      {exp.startDate || "Start"} — {exp.endDate || (exp.current ? "Present" : "End")}
-                    </span>
+                    <h4 className="text-base font-black text-slate-900">{exp.role || "Role"}</h4>
+                    {(exp.dates || exp.startDate || exp.endDate) && (
+                      <span className="text-xs font-bold text-slate-400 flex items-center gap-1.5">
+                        <Calendar className="w-3 h-3" />
+                        {exp.dates || `${exp.startDate || ""} — ${exp.endDate || (exp.current ? "Present" : "")}`}
+                      </span>
+                    )}
                   </div>
                   <div className="text-xs font-bold text-blue-600">{exp.company} {exp.location && `• ${exp.location}`}</div>
-                  {exp.description && (
+                  {Array.isArray(exp.bullets) && exp.bullets.length > 0 ? (
+                    <ul className="list-disc pl-5 space-y-1.5 pt-1">
+                      {exp.bullets.map((bullet: string, bIdx: number) => (
+                        <li key={bIdx} className="text-xs text-slate-600 font-medium leading-relaxed">
+                          {bullet}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : exp.description ? (
                     <p className="text-xs text-slate-600 font-medium leading-relaxed whitespace-pre-line">
                       {exp.description}
                     </p>
-                  )}
+                  ) : null}
                 </div>
               ))}
             </div>
@@ -459,12 +525,22 @@ export default function ResumeViewPage({ params }: ResumeViewProps) {
               Featured Projects ({projectsList.length})
             </h3>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {projectsList.map((proj: any, i: number) => (
-                <div key={i} className="p-5 rounded-2xl bg-slate-50 border border-slate-200/70 space-y-2">
+              {projectsList.map((proj: any, i: number) => {
+                const projectLink = proj.link || proj.url;
+                const techText = Array.isArray(proj.technologies)
+                  ? proj.technologies.join(", ")
+                  : proj.technologies;
+                return (
+                <div key={proj.id || i} className="p-5 rounded-2xl bg-slate-50 border border-slate-200/70 space-y-2">
                   <div className="flex items-center justify-between">
                     <h4 className="font-bold text-sm text-slate-900">{proj.name}</h4>
-                    {proj.url && (
-                      <a href={proj.url} target="_blank" rel="noreferrer" className="text-blue-600 hover:text-blue-700">
+                    {projectLink && (
+                      <a
+                        href={projectLink.startsWith("http") ? projectLink : `https://${projectLink}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="text-blue-600 hover:text-blue-700"
+                      >
                         <ExternalLink className="w-3.5 h-3.5" />
                       </a>
                     )}
@@ -472,13 +548,14 @@ export default function ResumeViewPage({ params }: ResumeViewProps) {
                   {proj.description && (
                     <p className="text-xs text-slate-600 font-medium line-clamp-3">{proj.description}</p>
                   )}
-                  {proj.technologies && (
+                  {techText && (
                     <div className="text-[11px] font-mono text-slate-400 font-semibold pt-1">
-                      Tech: {proj.technologies}
+                      Tech: {techText}
                     </div>
                   )}
                 </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         )}
@@ -493,10 +570,14 @@ export default function ResumeViewPage({ params }: ResumeViewProps) {
               </h3>
               <div className="space-y-4">
                 {educationList.map((edu: any, i: number) => (
-                  <div key={i} className="space-y-1">
-                    <h4 className="font-bold text-sm text-slate-900">{edu.degree} in {edu.field}</h4>
+                  <div key={edu.id || i} className="space-y-1">
+                    <h4 className="font-bold text-sm text-slate-900">
+                      {edu.degree}{edu.field ? ` in ${edu.field}` : ""}
+                    </h4>
                     <p className="text-xs text-blue-600 font-bold">{edu.school}</p>
-                    <p className="text-[11px] text-slate-400">{edu.graduationYear || edu.year}</p>
+                    {(edu.year || edu.graduationYear || edu.dates) && (
+                      <p className="text-[11px] text-slate-400">{edu.year || edu.graduationYear || edu.dates}</p>
+                    )}
                   </div>
                 ))}
               </div>
@@ -510,12 +591,19 @@ export default function ResumeViewPage({ params }: ResumeViewProps) {
                 Certifications
               </h3>
               <div className="space-y-4">
-                {certsList.map((cert: any, i: number) => (
-                  <div key={i} className="space-y-1">
+                {certsList.map((cert: any, i: number) => {
+                  const certLink = cert.link || cert.url;
+                  return (
+                  <div key={cert.id || i} className="space-y-1">
                     <div className="flex items-center justify-between">
                       <h4 className="font-bold text-sm text-slate-900">{cert.name}</h4>
-                      {cert.url && (
-                        <a href={cert.url} target="_blank" rel="noreferrer" className="text-blue-600">
+                      {certLink && (
+                        <a
+                          href={certLink.startsWith("http") ? certLink : `https://${certLink}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="text-blue-600"
+                        >
                           <ExternalLink className="w-3 h-3" />
                         </a>
                       )}
@@ -523,11 +611,75 @@ export default function ResumeViewPage({ params }: ResumeViewProps) {
                     <p className="text-xs text-blue-600 font-bold">{cert.issuer}</p>
                     {cert.date && <p className="text-[11px] text-slate-400">{cert.date}</p>}
                   </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           )}
         </div>
+
+        {/* Languages, Interests & References */}
+        {(languagesList.length > 0 || interestsList.length > 0 || referencesList.length > 0) && (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+            {languagesList.length > 0 && (
+              <div className="p-8 rounded-[36px] bg-white border border-slate-200/80 shadow-sm space-y-4">
+                <h3 className="text-xs font-black uppercase tracking-wider text-slate-400 flex items-center gap-2">
+                  <Globe className="w-3.5 h-3.5 text-blue-600" />
+                  Languages
+                </h3>
+                <div className="flex flex-wrap gap-2">
+                  {languagesList.map((lang: any, i: number) => (
+                    <span
+                      key={lang.id || i}
+                      className="px-3 py-1.5 rounded-xl bg-slate-50 text-xs font-bold text-slate-700 border border-slate-200"
+                    >
+                      {lang.name}{lang.fluency ? ` (${lang.fluency})` : ""}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {interestsList.length > 0 && (
+              <div className="p-8 rounded-[36px] bg-white border border-slate-200/80 shadow-sm space-y-4">
+                <h3 className="text-xs font-black uppercase tracking-wider text-slate-400 flex items-center gap-2">
+                  <Sparkles className="w-3.5 h-3.5 text-blue-600" />
+                  Interests
+                </h3>
+                <div className="flex flex-wrap gap-2">
+                  {interestsList.map((interest: string, i: number) => (
+                    <span
+                      key={i}
+                      className="px-3 py-1.5 rounded-xl bg-slate-50 text-xs font-bold text-slate-700 border border-slate-200"
+                    >
+                      {interest}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {referencesList.length > 0 && (
+              <div className="p-8 rounded-[36px] bg-white border border-slate-200/80 shadow-sm space-y-4 md:col-span-2">
+                <h3 className="text-xs font-black uppercase tracking-wider text-slate-400 flex items-center gap-2">
+                  <Building2 className="w-3.5 h-3.5 text-blue-600" />
+                  References
+                </h3>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  {referencesList.map((ref: any, i: number) => (
+                    <div key={ref.id || i} className="p-4 rounded-2xl bg-slate-50 border border-slate-200/70 space-y-1">
+                      <p className="font-bold text-sm text-slate-900">{ref.name}</p>
+                      <p className="text-xs font-semibold text-blue-600">
+                        {[ref.position, ref.company].filter(Boolean).join(" • ")}
+                      </p>
+                      {ref.contactInfo && <p className="text-xs text-slate-500">{ref.contactInfo}</p>}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </DashboardLayout>
   );

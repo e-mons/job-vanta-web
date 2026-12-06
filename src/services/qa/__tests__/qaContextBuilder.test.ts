@@ -325,11 +325,13 @@ async function runTests() {
   console.log("=========================================");
 
   if (failed > 0) {
-    process.exit(1);
+    throw new Error(`QA Context Builder suite failed with ${failed} failing assertion(s)`);
   }
 }
 
-runTests().catch((err) => {
-  console.error("Unhandled test runner exception:", err);
-  process.exit(1);
+import { describe, it } from "vitest";
+describe("Phase 1: QA Context Builder", () => {
+  it("passes all context builder assertions", async () => {
+    await runTests();
+  });
 });

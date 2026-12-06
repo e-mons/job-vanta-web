@@ -6,6 +6,7 @@ import { buildApplicationQAContext, QAAuthorizationError, QANotFoundError } from
 initResilientDns();
 import { getOrCreateQAWorkspace } from "./qaWorkspaceService";
 import { buildQAPrompt } from "./qaPromptBuilder";
+import { STAGE_DEFINITIONS } from "./qaStageMapper";
 import { QAGenerationOutputSchema, type QAGenerationOutput } from "./qaSchemas";
 import type { 
   QAWorkspace, 
@@ -158,15 +159,24 @@ export async function prepareApplicationQA(
     .maybeSingle();
 
   if (!stage) {
+    const stageDef = STAGE_DEFINITIONS[targetStageType] || STAGE_DEFINITIONS.general;
+    const { count: existingStagesCount } = await supabase
+      .from("qa_preparation_stages")
+      .select("id", { count: "exact", head: true })
+      .eq("workspace_id", workspace.id);
+
+    const isInitialStage = (existingStagesCount || 0) === 0;
+
     const { data: newStage, error: stageInsertError } = await supabase
       .from("qa_preparation_stages")
       .insert({
         workspace_id: workspace.id,
         user_id: authenticatedUserId,
         stage_type: targetStageType,
-        stage_order: 1,
-        title: `${targetStageType.charAt(0).toUpperCase() + targetStageType.slice(1).replace(/_/g, " ")} Preparation`,
+        stage_order: stageDef.stageOrder,
+        title: stageDef.title,
         status: "not_started",
+        is_active: isInitialStage,
       })
       .select()
       .single();
@@ -218,8 +228,17 @@ export async function prepareApplicationQA(
     .eq("id", workspace.id);
 
   try {
-    // 7. Construct Prompt with context minimization & injection boundaries
-    const prompt = buildQAPrompt(context, targetStageType);
+    // 7. Load any previous Post-Interview Learning Summary so next rounds build on real feedback
+    let roundLearning = null;
+    try {
+      const { getRoundLearningSummary } = await import("./qaInterviewLearningService");
+      roundLearning = await getRoundLearningSummary(applicationId, authenticatedUserId, supabase);
+    } catch {
+      roundLearning = null;
+    }
+
+    // Construct Prompt with context minimization, injection boundaries & prior round learning
+    const prompt = buildQAPrompt(context, targetStageType, roundLearning);
 
     // 8. Invoke Gemini with model fallback & JSON mode
     let rawResponse: string;
@@ -389,12 +408,55 @@ ${prompt}
       }, "Persist clarifications");
     }
 
+    // 10b. Evaluate & Persist Deterministic Risk Radar Metadata on qa_questions + Compute Authoritative Readiness
+    const { evaluateQuestionRisk } = await import("./questionRiskRadarService");
+    const { calculateApplicationQAReadiness } = await import("./qaReadinessService");
+
+    const enrichedQuestionsWithAnswers = insertedQuestions.map((q: any, idx: number) => {
+      const answer = insertedAnswers[idx] || null;
+      const evaluated = evaluateQuestionRisk(q, answer, appMemory);
+      return {
+        ...q,
+        risk_reason: evaluated.riskReason,
+        evidence_strength: evaluated.evidenceStrength,
+        question_likelihood: evaluated.questionLikelihood,
+        preparation_priority: evaluated.preparationPriority,
+        answer,
+      };
+    });
+
+    // Persist risk radar fields on newly created qa_questions rows (non-blocking for minimal test mocks)
+    try {
+      await Promise.allSettled(
+        enrichedQuestionsWithAnswers.map((q: any) =>
+          supabase
+            .from("qa_questions")
+            .update({
+              risk_reason: q.risk_reason,
+              evidence_strength: q.evidence_strength,
+              question_likelihood: q.question_likelihood,
+              preparation_priority: q.preparation_priority,
+            })
+            .eq("id", q.id)
+        )
+      );
+    } catch (riskPersistErr) {
+      console.warn("[QA Engine] Non-fatal risk metadata persist warning:", riskPersistErr);
+    }
+
+    const computedReadiness = calculateApplicationQAReadiness(
+      workspace,
+      [stage],
+      enrichedQuestionsWithAnswers,
+      targetStageType
+    );
+
     // 11. Finalize Workspace & Stage Records
     const { data: updatedWorkspace, error: wsUpdateError } = await supabase
       .from("application_qa_workspaces")
       .update({
         status: "ready",
-        readiness_score: validatedOutput.readinessScore,
+        readiness_score: computedReadiness.readinessScore,
         source_hash: context.sourceHash,
         is_stale: false,
         stale_reason: null,
@@ -413,7 +475,7 @@ ${prompt}
       .from("qa_preparation_stages")
       .update({
         status: "in_progress",
-        readiness_score: validatedOutput.readinessScore,
+        readiness_score: computedReadiness.readinessScore,
         updated_at: new Date().toISOString(),
       })
       .eq("id", stage.id)
@@ -421,10 +483,7 @@ ${prompt}
       .single();
 
     // Assemble joined response
-    const questionsWithAnswers = insertedQuestions.map((q: any, idx: number) => ({
-      ...q,
-      answer: insertedAnswers[idx] || null,
-    }));
+    const questionsWithAnswers = enrichedQuestionsWithAnswers;
 
     // Record Success Telemetry
     try {
@@ -439,7 +498,7 @@ ${prompt}
         latencyMs,
         promptTokens: Math.round(prompt.length / 4),
         completionTokens: Math.round(rawResponse.length / 4),
-        modelName: settings.active_gemini_model || "gemini-3.8-flash",
+        modelName: settings.active_gemini_model || "gemini-2.5-flash",
         platform: "web",
       });
     } catch (telemetryErr) {
@@ -485,7 +544,7 @@ ${prompt}
         errorCategory: errorCat,
         errorMessage: err.message,
         latencyMs,
-        modelName: "gemini-3.8-flash",
+        modelName: "gemini-2.5-flash",
         platform: "web",
       });
     } catch (telemetryErr) {

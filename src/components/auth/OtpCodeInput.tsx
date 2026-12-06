@@ -3,12 +3,21 @@
 import React, { useState, useRef, useEffect } from "react";
 import { Loader2, ArrowRight, RotateCw, AlertCircle, CheckCircle2, Mail, Edit2 } from "lucide-react";
 
+export interface OtpResendResult {
+  success: boolean;
+  message?: string;
+  retryAfterSeconds?: number;
+}
+
 interface OtpCodeInputProps {
   email: string;
   title?: string;
   subtitle?: React.ReactNode;
+  helperHint?: string;
+  initialCooldown?: number;
+  initialInfoMessage?: string | null;
   onVerify: (code: string) => Promise<{ success: boolean; message?: string }>;
-  onResend: () => Promise<{ success: boolean; message?: string }>;
+  onResend: () => Promise<OtpResendResult>;
   onChangeEmail?: () => void;
   isLoading?: boolean;
 }
@@ -17,6 +26,9 @@ export function OtpCodeInput({
   email,
   title = "Verify Your Email",
   subtitle,
+  helperHint = "Didn't receive the code? Check your Spam or Junk folder.",
+  initialCooldown = 60,
+  initialInfoMessage = null,
   onVerify,
   onResend,
   onChangeEmail,
@@ -24,12 +36,21 @@ export function OtpCodeInput({
 }: OtpCodeInputProps) {
   const [digits, setDigits] = useState<string[]>(["", "", "", "", "", ""]);
   const [error, setError] = useState<string | null>(null);
-  const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const [successMessage, setSuccessMessage] = useState<string | null>(initialInfoMessage);
   const [isVerifying, setIsVerifying] = useState(false);
   const [isResending, setIsResending] = useState(false);
-  const [cooldown, setCooldown] = useState(60);
+  const [cooldown, setCooldown] = useState(initialCooldown);
 
   const inputRefs = useRef<(HTMLInputElement | null)[]>([]);
+  const verifyingRef = useRef(false);
+
+  useEffect(() => {
+    setSuccessMessage(initialInfoMessage);
+  }, [initialInfoMessage]);
+
+  useEffect(() => {
+    setCooldown(initialCooldown);
+  }, [initialCooldown]);
 
   // Countdown timer for resend
   useEffect(() => {
@@ -83,7 +104,6 @@ export function OtpCodeInput({
   const handleKeyDown = (index: number, e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === "Backspace") {
       if (!digits[index] && index > 0) {
-        // Empty box backspace: move to previous box and clear it
         const nextDigits = [...digits];
         nextDigits[index - 1] = "";
         setDigits(nextDigits);
@@ -119,7 +139,8 @@ export function OtpCodeInput({
   };
 
   const triggerVerification = async (code: string) => {
-    if (code.length !== 6 || isVerifying || isLoading) return;
+    if (code.length !== 6 || verifyingRef.current || isVerifying || isLoading) return;
+    verifyingRef.current = true;
     setIsVerifying(true);
     setError(null);
     setSuccessMessage(null);
@@ -134,6 +155,7 @@ export function OtpCodeInput({
     } catch (err: any) {
       setError(err?.message || "Verification failed. Please try again.");
     } finally {
+      verifyingRef.current = false;
       setIsVerifying(false);
     }
   };
@@ -147,12 +169,17 @@ export function OtpCodeInput({
     try {
       const result = await onResend();
       if (result.success) {
-        setSuccessMessage(result.message || "A fresh 6-digit code has been sent to your email.");
-        setCooldown(60);
+        setSuccessMessage(
+          result.message || `A fresh 6-digit code has been requested for ${email}.`
+        );
+        setCooldown(result.retryAfterSeconds ?? 60);
         setDigits(["", "", "", "", "", ""]);
         inputRefs.current[0]?.focus();
       } else {
         setError(result.message || "Could not resend verification code. Please try again.");
+        if (result.retryAfterSeconds && result.retryAfterSeconds > 0) {
+          setCooldown(result.retryAfterSeconds);
+        }
       }
     } catch (err: any) {
       setError(err?.message || "Failed to resend code.");
@@ -264,7 +291,7 @@ export function OtpCodeInput({
             type="button"
             onClick={handleResendClick}
             disabled={isResending}
-            className="text-blue-600 hover:text-blue-700 font-bold inline-flex items-center gap-1.5 transition-colors disabled:opacity-50"
+            className="text-blue-600 hover:text-blue-700 font-bold inline-flex items-center gap-1.5 transition-colors disabled:opacity-50 cursor-pointer"
           >
             <RotateCw className={`w-3.5 h-3.5 ${isResending ? "animate-spin" : ""}`} />
             {isResending ? "Sending new code..." : "Resend verification code"}
@@ -275,13 +302,19 @@ export function OtpCodeInput({
           <button
             type="button"
             onClick={onChangeEmail}
-            className="text-slate-500 hover:text-slate-800 font-medium inline-flex items-center gap-1 transition-colors"
+            className="text-slate-500 hover:text-slate-800 font-medium inline-flex items-center gap-1 transition-colors cursor-pointer"
           >
             <Edit2 className="w-3.5 h-3.5" />
             Change email
           </button>
         )}
       </div>
+
+      {helperHint && (
+        <p className="text-[11px] text-slate-400 font-medium text-center mt-3 leading-relaxed">
+          {helperHint}
+        </p>
+      )}
     </div>
   );
 }

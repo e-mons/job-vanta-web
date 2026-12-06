@@ -1,7 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/utils/supabase/server";
+import { createUserRateLimiter } from "@/utils/resumeEditorAi";
 import { buildNervousModePayload } from "@/services/qa/qaRefreshService";
 import { QAAuthorizationError, QANotFoundError } from "@/services/qa/qaContextBuilder";
+
+const nervousRateLimiter = createUserRateLimiter(60, 60_000);
 
 export async function GET(
   req: NextRequest,
@@ -16,11 +19,25 @@ export async function GET(
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
+    const rateCheck = nervousRateLimiter.check(user.id);
+    if (!rateCheck.allowed) {
+      return NextResponse.json(
+        { error: "Too many requests. Please pause briefly." },
+        { status: 429, headers: { "Retry-After": String(rateCheck.retryAfterSec) } }
+      );
+    }
+
     if (!applicationId) {
       return NextResponse.json({ error: "Missing applicationId" }, { status: 400 });
     }
 
-    const payload = await buildNervousModePayload(applicationId, user.id, supabase);
+    const requestedStageId = req.nextUrl.searchParams.get("stageId");
+    const payload = await buildNervousModePayload(
+      applicationId,
+      user.id,
+      supabase,
+      requestedStageId
+    );
 
     return NextResponse.json({
       success: true,
@@ -37,7 +54,7 @@ export async function GET(
     }
 
     return NextResponse.json(
-      { error: err.message || "Failed to load nervous mode data" },
+      { error: "Failed to load nervous mode data" },
       { status: 500 }
     );
   }

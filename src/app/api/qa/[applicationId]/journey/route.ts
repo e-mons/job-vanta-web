@@ -1,7 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/utils/supabase/server";
+import { createUserRateLimiter } from "@/utils/resumeEditorAi";
 import { getStageJourneySummary } from "@/services/qa/qaJourneyService";
 import { QAAuthorizationError, QANotFoundError } from "@/services/qa/qaContextBuilder";
+
+const journeyRateLimiter = createUserRateLimiter(60, 60_000);
 
 export async function GET(
   req: NextRequest,
@@ -16,11 +19,20 @@ export async function GET(
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
+    const rateCheck = journeyRateLimiter.check(user.id);
+    if (!rateCheck.allowed) {
+      return NextResponse.json(
+        { error: "Too many requests. Please wait a moment." },
+        { status: 429, headers: { "Retry-After": String(rateCheck.retryAfterSec) } }
+      );
+    }
+
     if (!applicationId) {
       return NextResponse.json({ error: "Missing applicationId" }, { status: 400 });
     }
 
-    const summary = await getStageJourneySummary(applicationId, user.id, supabase);
+    const requestedStageId = req.nextUrl.searchParams.get("stageId");
+    const summary = await getStageJourneySummary(applicationId, user.id, supabase, requestedStageId);
 
     return NextResponse.json({
       success: true,
@@ -37,7 +49,7 @@ export async function GET(
     }
 
     return NextResponse.json(
-      { error: err.message || "Failed to load stage journey summary" },
+      { error: "Failed to load stage journey summary" },
       { status: 500 }
     );
   }

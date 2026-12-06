@@ -1,10 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireAdminPermission } from "@/services/admin/adminAuthService";
+import { requireAdminRole } from "@/services/admin/adminAuthService";
 import { AdminFinancialService } from "@/services/admin/adminFinancialService";
+import { ADMIN_SECTION_ROLES, getAdminHttpStatus } from "@/utils/adminRbac";
+import { systemQuotasUpdateSchema } from "@/utils/aiTelemetryHelpers";
 
-export async function GET(req: NextRequest) {
+export async function GET() {
   try {
-    await requireAdminPermission();
+    await requireAdminRole(ADMIN_SECTION_ROLES.ai_costs);
 
     const quotas = await AdminFinancialService.getSystemQuotas();
 
@@ -16,17 +18,34 @@ export async function GET(req: NextRequest) {
     console.error("Admin get quotas error:", err);
     return NextResponse.json(
       { error: err.message || "Failed to load system quotas" },
-      { status: err.name === "AdminForbiddenError" ? 403 : 401 }
+      { status: getAdminHttpStatus(err) }
     );
   }
 }
 
 export async function POST(req: NextRequest) {
   try {
-    await requireAdminPermission();
+    const adminContext = await requireAdminRole(["super_admin", "platform_admin", "ai_ops"]);
 
-    const body = await req.json();
-    const updated = await AdminFinancialService.updateSystemQuotas(body);
+    let rawBody: unknown;
+    try {
+      rawBody = await req.json();
+    } catch {
+      return NextResponse.json({ error: "Invalid JSON payload." }, { status: 400 });
+    }
+
+    const parsed = systemQuotasUpdateSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: parsed.error.issues[0]?.message || "Invalid quota configuration." },
+        { status: 400 }
+      );
+    }
+
+    const updated = await AdminFinancialService.updateSystemQuotas(parsed.data, {
+      adminUserId: adminContext.userId,
+      adminEmail: adminContext.email,
+    });
 
     return NextResponse.json({
       success: true,
@@ -36,7 +55,7 @@ export async function POST(req: NextRequest) {
     console.error("Admin update quotas error:", err);
     return NextResponse.json(
       { error: err.message || "Failed to update system quotas" },
-      { status: err.name === "AdminForbiddenError" ? 403 : 500 }
+      { status: getAdminHttpStatus(err) }
     );
   }
 }

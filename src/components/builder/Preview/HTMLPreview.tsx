@@ -176,6 +176,45 @@ function PreviewInner({
       >
         <div key={templateId} className="w-full h-full animate-in fade-in zoom-in-[0.99] duration-300">
           {renderTemplate()}
+          {((data.interests && data.interests.filter(Boolean).length > 0) ||
+            (data.references && data.references.filter((r) => r.name?.trim()).length > 0)) && (
+            <div className="px-10 pb-8 pt-2 border-t border-slate-100 space-y-4 bg-white text-slate-700">
+              {data.interests && data.interests.filter(Boolean).length > 0 && (
+                <div>
+                  <h4 className="text-[11px] font-black uppercase tracking-widest text-slate-400 mb-1.5">
+                    Interests
+                  </h4>
+                  <p className="text-xs font-medium text-slate-600 leading-relaxed">
+                    {data.interests.filter(Boolean).join('  •  ')}
+                  </p>
+                </div>
+              )}
+              {data.references && data.references.filter((r) => r.name?.trim()).length > 0 && (
+                <div>
+                  <h4 className="text-[11px] font-black uppercase tracking-widest text-slate-400 mb-2">
+                    References
+                  </h4>
+                  <div className="grid grid-cols-2 gap-3">
+                    {data.references
+                      .filter((r) => r.name?.trim())
+                      .map((ref) => (
+                        <div key={ref.id} className="text-xs">
+                          <div className="font-bold text-slate-900">{ref.name}</div>
+                          {(ref.position || ref.company) && (
+                            <div className="text-slate-600 font-medium">
+                              {[ref.position, ref.company].filter(Boolean).join(' — ')}
+                            </div>
+                          )}
+                          {ref.contactInfo && (
+                            <div className="text-slate-400 text-[11px]">{ref.contactInfo}</div>
+                          )}
+                        </div>
+                      ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </div>
     </div>

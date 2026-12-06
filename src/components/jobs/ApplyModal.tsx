@@ -1,20 +1,19 @@
 "use client";
 
-import { useState } from "react";
-import { motion, AnimatePresence } from "framer-motion";
-import { 
-  X, 
-  Sparkles, 
-  ExternalLink, 
-  User, 
+import { useEffect, useState } from "react";
+import { motion } from "framer-motion";
+import {
+  X,
+  ExternalLink,
+  User,
   Loader2,
   CheckCircle2,
   ChevronDown,
   Zap,
   ShieldCheck,
-  Building2,
-  MapPin,
-  Briefcase
+  AlertTriangle,
+  Crown,
+  Lock,
 } from "lucide-react";
 import { Job } from "@/store/useJobStore";
 import { UserResume, useResumeStore } from "@/store/useResumeStore";
@@ -23,6 +22,11 @@ import UpgradeModal from "@/components/shared/UpgradeModal";
 import { toast } from "sonner";
 import CompanyLogo from "./CompanyLogo";
 import { useAgentTrackerStore } from "@/store/useAgentTrackerStore";
+import { getPlatformAutomationCapability } from "@/services/automation/types";
+import {
+  DEFAULT_SYSTEM_QUOTAS,
+  PLAN_PRICING_MONTHLY_USD,
+} from "@/config/planCatalog";
 
 interface ApplyModalProps {
   isOpen: boolean;
@@ -31,6 +35,48 @@ interface ApplyModalProps {
   selectedResume: UserResume | null;
   onApplicationStarted?: (applicationId: string, status: string) => void;
   onMissingFieldsDetected?: (applicationId: string, missingFields: any[]) => void;
+}
+
+function resolveDefaultResumeId(
+  propResume: UserResume | null,
+  resumes: UserResume[]
+): string {
+  if (propResume?.id && resumes.some((r) => r.id === propResume.id)) {
+    return propResume.id;
+  }
+  const primary = resumes.find((r) => r.is_primary);
+  return primary?.id || propResume?.id || resumes[0]?.id || "";
+}
+
+function resolveSafeApplyUrl(jobObj: any): string {
+  if (!jobObj) return "";
+  const candidate =
+    jobObj.applyLink ||
+    jobObj.job_url ||
+    jobObj.source_url ||
+    jobObj.url ||
+    jobObj.metadata?.applyLink ||
+    jobObj.metadata?.job_url ||
+    jobObj.metadata?.source_url ||
+    jobObj.metadata?.url ||
+    "";
+
+  const trimmed = typeof candidate === "string" ? candidate.trim() : "";
+  if (!trimmed) return "";
+  const withScheme =
+    trimmed.startsWith("http://") || trimmed.startsWith("https://")
+      ? trimmed
+      : /^https?:\/\//i.test(trimmed)
+        ? trimmed
+        : `https://${trimmed}`;
+
+  try {
+    const parsed = new URL(withScheme);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return "";
+    return parsed.toString();
+  } catch {
+    return "";
+  }
 }
 
 export default function ApplyModal({
@@ -42,54 +88,71 @@ export default function ApplyModal({
 }: ApplyModalProps) {
   const [isApplyingManual, setIsApplyingManual] = useState(false);
   const [isApplyingAutomated, setIsApplyingAutomated] = useState(false);
-  
-  const { getPlanTier, usage } = useSubscriptionStore();
+
+  const { getPlanTier, usage, fetchUsage } = useSubscriptionStore();
   const { userResumes } = useResumeStore();
 
-  // Internal resume selection if candidate has multiple
-  const [selectedResumeId, setSelectedResumeId] = useState<string>(
-    propSelectedResume?.id || (userResumes[0]?.id ?? "")
+  const [selectedResumeId, setSelectedResumeId] = useState<string>(() =>
+    resolveDefaultResumeId(propSelectedResume, userResumes)
   );
 
-  const activeResume = userResumes.find((r) => r.id === selectedResumeId) || propSelectedResume || userResumes[0] || null;
+  // Keep selected resume synced with prop/primary resume and refresh live quotas when modal opens
+  useEffect(() => {
+    if (!isOpen) return;
+    fetchUsage();
+    setSelectedResumeId((prev) => {
+      if (prev && userResumes.some((r) => r.id === prev)) return prev;
+      return resolveDefaultResumeId(propSelectedResume, userResumes);
+    });
+  }, [isOpen, propSelectedResume, userResumes, fetchUsage]);
+
+  const activeResume =
+    userResumes.find((r) => r.id === selectedResumeId) ||
+    propSelectedResume ||
+    userResumes.find((r) => r.is_primary) ||
+    userResumes[0] ||
+    null;
 
   const [isUpgradeModalOpen, setIsUpgradeModalOpen] = useState(false);
-  const [upgradeTargetTier, setUpgradeTargetTier] = useState<'pro' | 'unlimited'>('pro');
+  const [upgradeTargetTier, setUpgradeTargetTier] = useState<"pro" | "unlimited">("pro");
   const [upgradeReason, setUpgradeReason] = useState("");
-  const [upgradeContext, setUpgradeContext] = useState<'resume_limit' | 'ai_apply_limit'>('ai_apply_limit');
+  const [upgradeContext, setUpgradeContext] = useState<"resume_limit" | "ai_apply_limit">(
+    "ai_apply_limit"
+  );
 
   if (!isOpen || !job) return null;
 
-  const resolveApplyUrl = (jobObj: any): string => {
-    if (!jobObj) return "";
-    const candidate =
-      jobObj.applyLink ||
-      jobObj.job_url ||
-      jobObj.source_url ||
-      jobObj.url ||
-      jobObj.metadata?.applyLink ||
-      jobObj.metadata?.job_url ||
-      jobObj.metadata?.source_url ||
-      jobObj.metadata?.url ||
-      "";
+  const targetApplyUrl = resolveSafeApplyUrl(job);
+  const capability = getPlatformAutomationCapability(targetApplyUrl);
+  const aiKillSwitch = Boolean(usage?.quotas?.aiKillSwitch);
 
-    const trimmed = typeof candidate === "string" ? candidate.trim() : "";
-    if (!trimmed) return "";
-    if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
-      return trimmed;
-    }
-    return `https://${trimmed}`;
-  };
-
-  const targetApplyUrl = resolveApplyUrl(job);
   const planTier = getPlanTier();
-  const dailyLimit = planTier === 'free' ? 3 : planTier === 'pro' ? 15 : 50;
-  const usedToday = usage?.usage?.aiAppliesUsedToday ?? 0;
+  const freeMax = usage?.quotas?.freeDailyApplies ?? DEFAULT_SYSTEM_QUOTAS.free_daily_ai_applies;
+  const proMax = usage?.quotas?.proDailyApplies ?? DEFAULT_SYSTEM_QUOTAS.pro_daily_ai_applies;
+  const unlimitedMax =
+    usage?.quotas?.unlimitedDailyApplies ?? DEFAULT_SYSTEM_QUOTAS.unlimited_daily_ai_applies;
+  const freeMaxResumes = usage?.quotas?.freeMaxResumes ?? DEFAULT_SYSTEM_QUOTAS.free_max_resumes;
+  const proMaxResumes = usage?.quotas?.proMaxResumes ?? DEFAULT_SYSTEM_QUOTAS.pro_max_resumes;
 
-  // 1. APPLY MANUALLY FLOW
+  const quotaLimit =
+    typeof usage?.limits?.dailyAIApplies === "number"
+      ? usage.limits.dailyAIApplies
+      : planTier === "free"
+        ? freeMax
+        : planTier === "pro"
+          ? proMax
+          : unlimitedMax;
+  const usedCount = usage?.usage?.aiAppliesUsedToday ?? 0;
+  const remainingCount =
+    typeof usage?.usage?.aiAppliesRemainingToday === "number"
+      ? usage.usage.aiAppliesRemainingToday
+      : Math.max(0, quotaLimit - usedCount);
+  const isOutOfQuota = remainingCount <= 0;
+
+  // 1. APPLY MANUALLY FLOW (Always Free)
   const handleManualApply = async () => {
     if (!targetApplyUrl) {
-      toast.error("No official application link found for this job.");
+      toast.error("No valid official application link found for this job.");
       return;
     }
 
@@ -124,14 +187,14 @@ export default function ApplyModal({
             type: job.type || job.job_type,
             salary: job.salary,
             applyLink: targetApplyUrl,
-            platform: job.platform || "generic",
+            platform: capability.platform,
           },
         }),
       });
 
       const data = await res.json();
       if (res.ok) {
-        toast.success(`Application recorded for ${job.company}!`);
+        toast.success(`Application tracked for ${job.company}!`);
         if (onApplicationStarted) onApplicationStarted(data.applicationId, "submitted");
       }
     } catch (err) {
@@ -145,39 +208,68 @@ export default function ApplyModal({
 
   // 2. APPLY AUTOMATICALLY FLOW (1-Tap Auto Apply)
   const handleAutomatedApply = async () => {
+    if (!targetApplyUrl) {
+      toast.error("No valid official application link found for this job.");
+      return;
+    }
+
+    if (!capability.canAutoApply) {
+      toast.info(capability.reason);
+      return;
+    }
+
+    if (aiKillSwitch) {
+      toast.error("AI Auto-Apply is temporarily paused for maintenance. You can still apply manually.");
+      return;
+    }
+
     if (!activeResume) {
       toast.error("Please create a resume before starting Auto Apply.");
       return;
     }
 
-    const tier = getPlanTier();
-
-    // Check resume limit
-    if (tier === 'free' && userResumes.length > 1) {
-      setUpgradeReason("Free plan allows only 1 resume. Upgrade to Pro Plan to continue applying with AI.");
-      setUpgradeTargetTier('pro');
-      setUpgradeContext('resume_limit');
+    if (planTier === "free" && userResumes.length > freeMaxResumes) {
+      setUpgradeReason(
+        `Starter plan allows ${freeMaxResumes} resume. Upgrade to Job Hunter Pro ($${PLAN_PRICING_MONTHLY_USD.pro}/mo) to continue applying with AI.`
+      );
+      setUpgradeTargetTier("pro");
+      setUpgradeContext("resume_limit");
       setIsUpgradeModalOpen(true);
       return;
     }
 
-    // Check daily AI applies limit
-    if (tier === 'free' && usedToday >= 3) {
-      setUpgradeReason("You have completed your 3 free trial applications! Upgrade to Job Hunter Pro ($19/mo) for 15 applications every day + role-specific interview coaching.");
-      setUpgradeTargetTier('pro');
-      setUpgradeContext('ai_apply_limit');
+    if (planTier === "pro" && userResumes.length > proMaxResumes) {
+      setUpgradeReason(
+        `Pro plan allows ${proMaxResumes} resumes. Upgrade to Career Accelerator ($${PLAN_PRICING_MONTHLY_USD.unlimited}/mo) for unlimited resumes.`
+      );
+      setUpgradeTargetTier("unlimited");
+      setUpgradeContext("resume_limit");
       setIsUpgradeModalOpen(true);
       return;
     }
-    if (tier === 'pro' && usedToday >= 15) {
-      setUpgradeReason("You've reached your daily limit of 15 applications on the Pro plan. Upgrade to Career Accelerator ($49/mo) for 50 applications per day!");
-      setUpgradeTargetTier('unlimited');
-      setUpgradeContext('ai_apply_limit');
-      setIsUpgradeModalOpen(true);
-      return;
-    }
-    if (tier === 'unlimited' && usedToday >= 50) {
-      toast.error("You've reached your daily fair-use limit of 50 AI applications. Your quota will reset tonight at midnight!");
+
+    if (isOutOfQuota) {
+      if (planTier === "free") {
+        setUpgradeReason(
+          `You have completed your ${freeMax} free trial AI applications! Upgrade to Job Hunter Pro ($${PLAN_PRICING_MONTHLY_USD.pro}/mo) for ${proMax} applications every day.`
+        );
+        setUpgradeTargetTier("pro");
+        setUpgradeContext("ai_apply_limit");
+        setIsUpgradeModalOpen(true);
+        return;
+      }
+      if (planTier === "pro") {
+        setUpgradeReason(
+          `You've reached your daily limit of ${proMax} applications on Pro. Upgrade to Career Accelerator ($${PLAN_PRICING_MONTHLY_USD.unlimited}/mo) for ${unlimitedMax} applications per day!`
+        );
+        setUpgradeTargetTier("unlimited");
+        setUpgradeContext("ai_apply_limit");
+        setIsUpgradeModalOpen(true);
+        return;
+      }
+      toast.error(
+        `You've reached your daily fair-use limit of ${unlimitedMax} AI applications. Your quota resets at 00:00 UTC.`
+      );
       return;
     }
 
@@ -197,32 +289,34 @@ export default function ApplyModal({
             type: job.type || job.job_type,
             salary: job.salary,
             applyLink: targetApplyUrl,
-            platform: job.platform || "generic",
+            platform: capability.platform,
           },
         }),
       });
 
       const data = await res.json();
       if (!res.ok) {
-        if (data.code === 'DAILY_LIMIT_EXCEEDED' || data.code === 'RESUME_LIMIT_EXCEEDED') {
+        if (data.code === "DAILY_LIMIT_EXCEEDED" || data.code === "RESUME_LIMIT_EXCEEDED") {
           setUpgradeReason(data.error);
-          setUpgradeTargetTier(data.requiredTier || 'pro');
-          setUpgradeContext(data.code === 'RESUME_LIMIT_EXCEEDED' ? 'resume_limit' : 'ai_apply_limit');
+          setUpgradeTargetTier(data.requiredTier || "pro");
+          setUpgradeContext(
+            data.code === "RESUME_LIMIT_EXCEEDED" ? "resume_limit" : "ai_apply_limit"
+          );
           setIsUpgradeModalOpen(true);
           return;
         }
         throw new Error(data.error || "Failed to start automated application");
       }
 
-      // Start live tracker console with checking state
       useAgentTrackerStore.getState().startTracking({
         applicationId: data.applicationId,
         job,
         resume: activeResume,
       });
 
-      toast.success("1-Tap Auto Apply started! Jobvanta is checking application requirements.");
-      if (onApplicationStarted) onApplicationStarted(data.applicationId, "checking");
+      fetchUsage();
+      toast.success("1-Tap Auto Apply started! Inspecting live employer form requirements.");
+      if (onApplicationStarted) onApplicationStarted(data.applicationId, data.status || "checking");
       onClose();
     } catch (err: any) {
       toast.error(err.message || "Failed to start Auto Apply");
@@ -233,7 +327,7 @@ export default function ApplyModal({
 
   return (
     <>
-      <div 
+      <div
         onClick={onClose}
         className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm cursor-pointer"
       >
@@ -247,10 +341,16 @@ export default function ApplyModal({
           {/* Header */}
           <div className="p-5 sm:p-6 pb-4 flex items-start justify-between gap-4 border-b border-slate-100">
             <div className="flex items-center gap-3.5 min-w-0">
-              <CompanyLogo logoUrl={job.companyLogo || job.company_logo} companyName={job.company} size="md" />
+              <CompanyLogo
+                logoUrl={job.companyLogo || job.company_logo}
+                companyName={job.company}
+                size="md"
+              />
               <div className="min-w-0">
                 <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 border border-blue-100">
-                  {job.platform ? `${job.platform.toUpperCase()} Listing` : "Verified Listing"}
+                  {capability.platform !== "generic"
+                    ? `${capability.platform.toUpperCase()} Listing`
+                    : "Verified Listing"}
                 </span>
                 <h3 className="text-base sm:text-lg font-black text-slate-900 leading-tight mt-1 line-clamp-1">
                   {job.title}
@@ -262,23 +362,23 @@ export default function ApplyModal({
             <button
               onClick={onClose}
               className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-500 transition-colors cursor-pointer shrink-0"
+              aria-label="Close apply modal"
             >
               <X className="w-4 h-4" />
             </button>
           </div>
 
           {/* Modal Body */}
-          <div className="p-5 sm:p-6 space-y-5">
-            
-            {/* Active Resume Card (Clean & Focused) */}
+          <div className="p-5 sm:p-6 space-y-4">
+            {/* Active Resume Selector */}
             <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
               <div className="flex items-center justify-between text-xs">
                 <span className="font-bold text-slate-500 uppercase tracking-wider text-[10px]">
                   Applying with Resume:
                 </span>
                 <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-200">
-                  <CheckCircle2 className="w-3 h-3 text-emerald-600" />
-                  Verified Profile
+                  <ShieldCheck className="w-3 h-3 text-emerald-600" />
+                  Truth Lock Active
                 </span>
               </div>
 
@@ -292,6 +392,7 @@ export default function ApplyModal({
                     {userResumes.map((r) => (
                       <option key={r.id} value={r.id}>
                         {r.title}
+                        {r.is_primary ? " (Primary)" : ""}
                       </option>
                     ))}
                   </select>
@@ -307,69 +408,144 @@ export default function ApplyModal({
               )}
             </div>
 
-            {/* AI Auto-Apply Value Highlights */}
-            <div className="space-y-2 py-1">
-              <div className="flex items-center gap-2.5 text-xs text-slate-700 font-medium">
-                <div className="w-4 h-4 rounded-full bg-blue-100 text-blue-600 flex items-center justify-center shrink-0">
-                  <CheckCircle2 className="w-3 h-3" />
+            {/* Honest Platform Capability / Maintenance Banner */}
+            {!capability.canAutoApply ? (
+              <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 space-y-2">
+                <div className="flex items-center gap-2 text-xs font-black text-amber-900">
+                  <Lock className="w-4 h-4 text-amber-600 shrink-0" />
+                  <span>{capability.label}</span>
                 </div>
-                <span>Fills verified application fields directly from your profile</span>
+                <p className="text-xs text-amber-800 leading-relaxed font-medium">
+                  {capability.reason}
+                </p>
               </div>
-              <div className="flex items-center gap-2.5 text-xs text-slate-700 font-medium">
-                <div className="w-4 h-4 rounded-full bg-blue-100 text-blue-600 flex items-center justify-center shrink-0">
-                  <CheckCircle2 className="w-3 h-3" />
+            ) : aiKillSwitch ? (
+              <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 space-y-1.5">
+                <div className="flex items-center gap-2 text-xs font-black text-amber-900">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                  <span>AI Auto-Apply Temporarily Paused</span>
                 </div>
-                <span>Detects any custom questions and alerts you only if needed</span>
+                <p className="text-xs text-amber-800 leading-relaxed font-medium">
+                  Automated submissions are undergoing brief maintenance. You can still apply directly using Manual Apply &amp; Track below.
+                </p>
               </div>
-              <div className="flex items-center gap-2.5 text-xs text-slate-700 font-medium">
-                <div className="w-4 h-4 rounded-full bg-blue-100 text-blue-600 flex items-center justify-center shrink-0">
-                  <CheckCircle2 className="w-3 h-3" />
+            ) : (
+              <div className="space-y-2 py-1">
+                <div className="flex items-center gap-2.5 text-xs text-slate-700 font-medium">
+                  <div className="w-4 h-4 rounded-full bg-blue-100 text-blue-600 flex items-center justify-center shrink-0">
+                    <CheckCircle2 className="w-3 h-3" />
+                  </div>
+                  <span>Inspects the live employer form and attaches your PDF resume</span>
                 </div>
-                <span>Live tracking console shows every step in real-time</span>
+                <div className="flex items-center gap-2.5 text-xs text-slate-700 font-medium">
+                  <div className="w-4 h-4 rounded-full bg-blue-100 text-blue-600 flex items-center justify-center shrink-0">
+                    <CheckCircle2 className="w-3 h-3" />
+                  </div>
+                  <span>Never fabricates legal/screening facts — pauses for your input when needed</span>
+                </div>
+                <div className="flex items-center gap-2.5 text-xs text-slate-700 font-medium">
+                  <div className="w-4 h-4 rounded-full bg-blue-100 text-blue-600 flex items-center justify-center shrink-0">
+                    <CheckCircle2 className="w-3 h-3" />
+                  </div>
+                  <span>Only uses quota after verifying an employer confirmation screen</span>
+                </div>
               </div>
-            </div>
+            )}
 
-            {/* Daily Usage Quota */}
-            <div className="flex items-center justify-between text-[11px] font-bold text-slate-500 px-1">
-              <span>Today&apos;s AI Applications:</span>
-              <span className="text-blue-600 font-black">
-                {usedToday} of {dailyLimit} used
-              </span>
-            </div>
+            {/* Quota HUD (only shown when portal supports automated apply) */}
+            {capability.canAutoApply && (
+              <div className="flex items-center justify-between text-[11px] font-bold text-slate-500 px-1">
+                <span>
+                  {planTier === "free"
+                    ? "Free Trial AI Applications:"
+                    : "Today's AI Applications (resets 00:00 UTC):"}
+                </span>
+                <span className={isOutOfQuota ? "text-amber-600 font-black" : "text-blue-600 font-black"}>
+                  {usedCount} of {quotaLimit} used
+                </span>
+              </div>
+            )}
 
-            {/* 🚀 PRIMARY ACTION: 1-Tap Submit Button */}
-            <button
-              type="button"
-              onClick={handleAutomatedApply}
-              disabled={isApplyingAutomated || isApplyingManual || !activeResume}
-              className="w-full py-4 px-6 rounded-2xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white font-black text-sm shadow-xl shadow-blue-600/30 transition-all hover:scale-[1.01] active:scale-[0.99] flex items-center justify-center gap-2 disabled:opacity-70 cursor-pointer"
-            >
-              {isApplyingAutomated ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>Launching AI Auto-Apply...</span>
-                </>
-              ) : (
-                <>
-                  <Zap className="w-4 h-4 fill-white" />
-                  <span>Submit Application with AI</span>
-                </>
-              )}
-            </button>
-
-            {/* Secondary Manual Option (Discreet Link) */}
-            <div className="text-center pt-1 border-t border-slate-100">
+            {/* Primary CTA */}
+            {!capability.canAutoApply || aiKillSwitch ? (
               <button
                 type="button"
                 onClick={handleManualApply}
-                disabled={isApplyingAutomated || isApplyingManual}
-                className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-400 hover:text-slate-700 transition-colors cursor-pointer py-1"
+                disabled={isApplyingManual || !targetApplyUrl}
+                className="w-full py-4 px-6 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white font-black text-sm shadow-lg transition-all flex items-center justify-center gap-2 disabled:opacity-70 cursor-pointer"
               >
-                <span>Prefer to apply by hand? Open on {job.platform ? job.platform.toUpperCase() : "employer site"}</span>
-                <ExternalLink className="w-3 h-3" />
+                {isApplyingManual ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>Opening Employer Site...</span>
+                  </>
+                ) : (
+                  <>
+                    <ExternalLink className="w-4 h-4" />
+                    <span>
+                      Manual Apply &amp; Track on {capability.platform.toUpperCase()} (Free)
+                    </span>
+                  </>
+                )}
               </button>
-            </div>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={handleAutomatedApply}
+                  disabled={isApplyingAutomated || isApplyingManual || !activeResume}
+                  className={`w-full py-4 px-6 rounded-2xl font-black text-sm shadow-xl transition-all hover:scale-[1.01] active:scale-[0.99] flex items-center justify-center gap-2 disabled:opacity-70 cursor-pointer ${
+                    isOutOfQuota
+                      ? "bg-amber-500 hover:bg-amber-600 text-white shadow-amber-500/25"
+                      : "bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white shadow-blue-600/30"
+                  }`}
+                >
+                  {isApplyingAutomated ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>Inspecting Live Employer Form...</span>
+                    </>
+                  ) : isOutOfQuota ? (
+                    planTier === "unlimited" ? (
+                      <span>Daily Fair-Use Limit Reached (Resets 00:00 UTC)</span>
+                    ) : (
+                      <>
+                        <Crown className="w-4 h-4" />
+                        <span>
+                          {planTier === "free"
+                            ? `Upgrade to Pro (${proMax}/day)`
+                            : `Upgrade to Accelerator (${unlimitedMax}/day)`}
+                        </span>
+                      </>
+                    )
+                  ) : (
+                    <>
+                      <Zap className="w-4 h-4 fill-white" />
+                      <span>Submit Application with AI ({remainingCount} left)</span>
+                    </>
+                  )}
+                </button>
 
+                {/* Secondary Manual Option */}
+                <div className="text-center pt-1 border-t border-slate-100">
+                  <button
+                    type="button"
+                    onClick={handleManualApply}
+                    disabled={isApplyingAutomated || isApplyingManual}
+                    className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-400 hover:text-slate-700 transition-colors cursor-pointer py-1"
+                  >
+                    <span>
+                      Prefer to apply by hand? Open on{" "}
+                      {capability.platform !== "generic"
+                        ? capability.platform.toUpperCase()
+                        : "employer site"}{" "}
+                      (Free)
+                    </span>
+                    <ExternalLink className="w-3 h-3" />
+                  </button>
+                </div>
+              </>
+            )}
           </div>
         </motion.div>
       </div>
@@ -380,7 +556,11 @@ export default function ApplyModal({
         targetTier={upgradeTargetTier}
         reason={upgradeReason}
         featureContext={upgradeContext}
-        returnPath={typeof window !== 'undefined' ? `${window.location.pathname}?openApplyModal=${job?.id}` : undefined}
+        returnPath={
+          typeof window !== "undefined"
+            ? `${window.location.pathname}?openApplyModal=${job?.id}`
+            : undefined
+        }
       />
     </>
   );

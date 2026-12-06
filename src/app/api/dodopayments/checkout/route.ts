@@ -1,65 +1,97 @@
 import { NextResponse } from "next/server";
+import { z } from "zod";
 import { dodo } from "@/utils/dodo/server";
 import { createClient } from "@/utils/supabase/server";
+import { createAdminClient } from "@/utils/supabase/admin";
+import { createUserRateLimiter } from "@/utils/resumeEditorAi";
+import {
+  isAllowedCheckoutProductId,
+  resolveTrustedSiteUrl,
+  sanitizeMobileCallbackUrl,
+  sanitizeWebRedirectPath,
+  validatePromoCodeRecord,
+} from "@/utils/billingHelpers";
 
-export const dynamic = 'force-dynamic';
+export const dynamic = "force-dynamic";
+
+const checkoutLimiter = createUserRateLimiter(10, 60_000);
+
+const CheckoutRequestSchema = z.object({
+  productId: z.string().trim().min(2).max(120),
+  redirectUrl: z.string().trim().max(500).optional().nullable(),
+  redirectPath: z.string().trim().max(300).optional().nullable(),
+  discountCode: z.string().trim().max(64).optional().nullable(),
+});
 
 export async function POST(req: Request) {
   try {
-    const { productId, redirectUrl, redirectPath, discountCode } = await req.json();
-
-    if (!productId) {
-      return NextResponse.json({ error: "Product ID is required" }, { status: 400 });
-    }
-
     const supabase = await createClient();
-    const { data: { user } } = await supabase.auth.getUser();
+    const {
+      data: { user },
+      error: authError,
+    } = await supabase.auth.getUser();
 
-    if (!user) {
+    if (authError || !user) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    // Sanitize redirect path against open-redirect vulnerabilities
-    const rawPath = redirectPath || (typeof redirectUrl === 'string' && redirectUrl.startsWith('/') ? redirectUrl : null);
-    let safePath = '/dashboard';
-    if (
-      rawPath && 
-      typeof rawPath === 'string' && 
-      rawPath.startsWith('/') && 
-      !rawPath.startsWith('//') && 
-      !rawPath.toLowerCase().includes('javascript:')
-    ) {
-      safePath = rawPath;
+    const limit = checkoutLimiter.check(user.id);
+    if (!limit.allowed) {
+      return NextResponse.json(
+        { error: "Too many checkout attempts. Please wait a moment and try again." },
+        { status: 429, headers: { "Retry-After": String(limit.retryAfterSec) } }
+      );
     }
 
-    // Dynamically detect origin from request headers so preview/production domains work out-of-the-box
-    const originHeader = req.headers.get('origin') || req.headers.get('referer');
-    let dynamicOrigin = '';
-    if (originHeader) {
-      try {
-        const parsed = new URL(originHeader);
-        dynamicOrigin = parsed.origin;
-      } catch {}
+    const rawBody = await req.json().catch(() => ({}));
+    const parsed = CheckoutRequestSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      return NextResponse.json({ error: "A valid subscription plan is required." }, { status: 400 });
     }
-    const hostHeader = req.headers.get('x-forwarded-host') || req.headers.get('host');
-    const protoHeader = req.headers.get('x-forwarded-proto') || 'https';
-    const hostOrigin = hostHeader ? `${protoHeader}://${hostHeader}` : '';
 
-    const siteUrl = dynamicOrigin || hostOrigin || process.env.NEXT_PUBLIC_SITE_URL || 'http://localhost:3000';
+    const { productId, redirectUrl, redirectPath, discountCode } = parsed.data;
+
+    if (!isAllowedCheckoutProductId(productId)) {
+      return NextResponse.json({ error: "Invalid subscription product selected." }, { status: 400 });
+    }
+
+    // Validate promo code against public.promo_codes if defined in JobVanta DB
+    let cleanDiscountCode: string | undefined;
+    if (discountCode && discountCode.trim().length > 0) {
+      const normalizedCode = discountCode.trim().toUpperCase();
+      const adminSupabase = createAdminClient();
+      const { data: promoRow } = await adminSupabase
+        .from("promo_codes")
+        .select("id, code, discount_type, discount_value, plan_id, max_redemptions, redemptions_count, is_active, expires_at")
+        .ilike("code", normalizedCode)
+        .maybeSingle();
+
+      if (promoRow) {
+        const promoCheck = validatePromoCodeRecord(promoRow as any, productId);
+        if (!promoCheck.valid) {
+          return NextResponse.json({ error: promoCheck.message }, { status: 400 });
+        }
+        cleanDiscountCode = promoCheck.code;
+      } else {
+        // Allow Dodo-native discount codes not mirrored in local promo_codes
+        cleanDiscountCode = normalizedCode;
+      }
+    }
+
+    const safePath = sanitizeWebRedirectPath(
+      redirectPath || (typeof redirectUrl === "string" && redirectUrl.startsWith("/") ? redirectUrl : null),
+      "/dashboard"
+    );
+
+    const siteUrl = resolveTrustedSiteUrl(req);
     let return_url = `${siteUrl}/payment-callback?redirect=${encodeURIComponent(safePath)}`;
 
-    // If mobile deep-link redirect requested
-    if (
-      redirectUrl && 
-      (redirectUrl.startsWith('jobvanta://') || 
-       redirectUrl.startsWith('exp://') || 
-       redirectUrl.includes('payment/callback') || 
-       redirectUrl.includes('subscription'))
-    ) {
-      return_url = `${siteUrl}/payment-callback?redirect_to_mobile=${encodeURIComponent(redirectUrl)}`;
+    // Strict mobile deep-link allowlist (only jobvanta:// in prod; exp:// in dev)
+    const safeMobileUrl = sanitizeMobileCallbackUrl(redirectUrl);
+    if (safeMobileUrl) {
+      return_url = `${siteUrl}/payment-callback?redirect_to_mobile=${encodeURIComponent(safeMobileUrl)}`;
     }
 
-    // Create Dodo Payments Checkout Session
     const sessionPayload: any = {
       product_cart: [
         {
@@ -67,36 +99,39 @@ export async function POST(req: Request) {
           quantity: 1,
         },
       ],
-      ...(user.email ? {
-        customer: {
-          email: user.email,
-        }
-      } : {}),
+      ...(user.email
+        ? {
+            customer: {
+              email: user.email,
+            },
+          }
+        : {}),
       return_url,
       metadata: {
         userId: user.id,
         return_path: safePath,
-        ...(redirectUrl ? { mobileRedirectUrl: redirectUrl } : {}),
-        ...(discountCode ? { promoCode: discountCode } : {}),
+        ...(safeMobileUrl ? { mobileRedirectUrl: safeMobileUrl } : {}),
+        ...(cleanDiscountCode ? { promoCode: cleanDiscountCode } : {}),
       },
     };
 
-    if (discountCode && typeof discountCode === "string" && discountCode.trim()) {
-      sessionPayload.discount_code = discountCode.trim();
+    if (cleanDiscountCode) {
+      sessionPayload.discount_code = cleanDiscountCode;
     }
 
     const session = await dodo.checkoutSessions.create(sessionPayload);
 
     return NextResponse.json({ url: session.checkout_url });
   } catch (err: any) {
-    console.error("Dodo checkout error:", {
-      status: err.status,
-      error: err.error,
-      message: err.message
+    console.error("[Dodo Checkout] Error:", {
+      status: err?.status,
+      message: err?.message,
     });
-    return NextResponse.json({ 
-      error: err.error?.error || err.message || 'Internal Server Error',
-      details: err.error
-    }, { status: err.status || 500 });
+    const status = typeof err?.status === "number" && err.status >= 400 && err.status < 500 ? err.status : 500;
+    const safeMsg =
+      status < 500
+        ? "Could not start checkout with the provided plan or promo code. Please verify and try again."
+        : "Unable to initialize checkout right now. Please try again shortly.";
+    return NextResponse.json({ error: safeMsg }, { status });
   }
 }

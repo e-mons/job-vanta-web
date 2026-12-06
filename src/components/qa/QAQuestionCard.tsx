@@ -16,13 +16,15 @@ import {
   Lightbulb, 
   Mic
 } from "lucide-react";
-import type { 
-  QAQuestion, 
-  QAAnswer, 
-  QAClarification, 
+import type {
+  QAQuestion,
+  QAAnswer,
+  QAClarification,
   QAAnswerActiveVersion,
   RiskGroupType,
+  UserCareerStory,
 } from "@shared/types/qa";
+import QACareerStorySelector from "./QACareerStorySelector";
 
 interface QAQuestionCardProps {
   question: QAQuestion;
@@ -40,6 +42,7 @@ interface QAQuestionCardProps {
   applicationId?: string;
   onOpenStoryBank?: () => void;
   onSaveAsStory?: (answerText: string) => void;
+  onApplyStory?: (story: UserCareerStory) => Promise<void> | void;
 }
 
 export default function QAQuestionCard({
@@ -58,6 +61,7 @@ export default function QAQuestionCard({
   applicationId = "",
   onOpenStoryBank,
   onSaveAsStory,
+  onApplyStory,
 }: QAQuestionCardProps) {
   const [selectedVersion, setSelectedVersion] = useState<QAAnswerActiveVersion>(
     answer?.active_version || "normal"
@@ -165,7 +169,26 @@ export default function QAQuestionCard({
           </span>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {question.question_likelihood && (
+            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-600 capitalize">
+              {question.question_likelihood.replace(/_/g, " ")}
+            </span>
+          )}
+          {question.evidence_strength && (
+            <span
+              className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold capitalize border ${
+                question.evidence_strength === "strong"
+                  ? "bg-emerald-50/70 text-emerald-700 border-emerald-200/70"
+                  : question.evidence_strength === "conflicting" ||
+                      question.evidence_strength === "missing"
+                    ? "bg-rose-50/70 text-rose-700 border-rose-200/70"
+                    : "bg-amber-50/70 text-amber-800 border-amber-200/70"
+              }`}
+            >
+              Evidence: {question.evidence_strength.replace(/_/g, " ")}
+            </span>
+          )}
           {riskGroup === "strong" && (
             <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold uppercase tracking-wider bg-emerald-50 text-emerald-700 border border-emerald-200/80">
               <CheckCircle2 className="w-3 h-3 text-emerald-600" />
@@ -204,10 +227,20 @@ export default function QAQuestionCard({
           </div>
         )}
 
-        {/* High priority reminder if applicable */}
-        {riskGroup === "important" && question.risk_reason && (
-          <div className="flex items-start gap-2 text-xs text-rose-800 bg-rose-50/60 rounded-2xl p-3 border border-rose-100">
-            <AlertCircle className="w-3.5 h-3.5 text-rose-600 mt-0.5 shrink-0" />
+        {/* Risk Radar Reason Callout (rendered for Important & Prepare tiers) */}
+        {(riskGroup === "important" || riskGroup === "prepare") && question.risk_reason && (
+          <div
+            className={`flex items-start gap-2 text-xs rounded-2xl p-3 border ${
+              riskGroup === "important"
+                ? "text-rose-900 bg-rose-50/70 border-rose-200/80"
+                : "text-amber-900 bg-amber-50/70 border-amber-200/80"
+            }`}
+          >
+            {riskGroup === "important" ? (
+              <AlertCircle className="w-3.5 h-3.5 text-rose-600 mt-0.5 shrink-0" />
+            ) : (
+              <AlertTriangle className="w-3.5 h-3.5 text-amber-600 mt-0.5 shrink-0" />
+            )}
             <div>
               <strong className="font-bold">Why this matters: </strong>
               <span>{question.risk_reason}</span>
@@ -436,6 +469,18 @@ export default function QAQuestionCard({
               ))}
             </div>
           </div>
+        )}
+
+        {/* Career Story Bank Recommended STAR Selector */}
+        {onOpenStoryBank && onSaveAsStory && onApplyStory && (
+          <QACareerStorySelector
+            question={question}
+            answer={answer}
+            applicationId={applicationId}
+            onApplyStory={onApplyStory}
+            onOpenStoryBank={onOpenStoryBank}
+            onSaveAsStory={() => onSaveAsStory(getDisplayAnswer())}
+          />
         )}
       </div>
 

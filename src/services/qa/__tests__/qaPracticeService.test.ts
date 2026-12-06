@@ -319,7 +319,9 @@ async function runTests() {
   console.log("=========================================\n");
 }
 
-runTests().catch((err) => {
-  console.error("Test failure:", err);
-  process.exit(1);
+import { describe, it } from "vitest";
+describe("Phase 6: QA Practice Service", () => {
+  it("passes all practice service assertions", async () => {
+    await runTests();
+  }, 15000);
 });

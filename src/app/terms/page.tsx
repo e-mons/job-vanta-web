@@ -1,6 +1,12 @@
+import type { Metadata } from "next";
 import Navbar from "@/components/landing/Navbar";
 import Footer from "@/components/landing/Footer";
 import { FileText, Scale, Zap, AlertCircle } from "lucide-react";
+
+export const metadata: Metadata = {
+  title: "Terms of Service",
+  description: "Terms of Service governing your use of the JobVanta AI career platform.",
+};
 
 export default function TermsPage() {
   return (

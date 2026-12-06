@@ -1,13 +1,30 @@
 import { NextResponse } from "next/server";
+import { z } from "zod";
 import { dodo } from "@/utils/dodo/server";
 import { createClient } from "@/utils/supabase/server";
 import { createAdminClient } from "@/utils/supabase/admin";
-import { PLANS } from "@/config/plans";
+import { normalizePlanIdForStorage } from "@/config/planCatalog";
+import { createUserRateLimiter } from "@/utils/resumeEditorAi";
+import {
+  doesDodoRecordBelongToUser,
+  mapDodoSubscriptionStatus,
+  sanitizeWebRedirectPath,
+} from "@/utils/billingHelpers";
 
-export const dynamic = 'force-dynamic';
+export const dynamic = "force-dynamic";
+
+const verifyLimiter = createUserRateLimiter(10, 60_000);
+
+const VerifyPostSchema = z.object({
+  paymentId: z.string().trim().max(120).optional().nullable(),
+  payment_id: z.string().trim().max(120).optional().nullable(),
+  subscriptionId: z.string().trim().max(120).optional().nullable(),
+  subscription_id: z.string().trim().max(120).optional().nullable(),
+});
 
 async function syncPaymentForUser(
   userId: string,
+  userEmail: string | null | undefined,
   paymentId?: string | null,
   subscriptionId?: string | null
 ) {
@@ -15,73 +32,73 @@ async function syncPaymentForUser(
   let foundPayment: any = null;
   let foundSubscription: any = null;
 
-  // 1. Direct payment lookup if paymentId is available
+  // 1. Direct payment lookup with strict user ownership check (blocks IDOR)
   if (paymentId) {
     try {
       const payment = await dodo.payments.retrieve(paymentId);
       if (
         payment &&
-        (payment.status === "succeeded" || payment.status === "processing") &&
-        (!payment.metadata?.userId || (payment.metadata as any).userId === userId)
+        payment.status === "succeeded" &&
+        doesDodoRecordBelongToUser(payment, userId, userEmail)
       ) {
         foundPayment = payment;
       }
     } catch (e: any) {
-      console.warn(`[Verify] Could not retrieve payment by ID ${paymentId}:`, e.message);
+      console.warn(`[Dodo Verify] Could not retrieve payment ${paymentId}:`, e?.message);
     }
   }
 
-  // 2. Direct subscription lookup if subscriptionId is available
+  // 2. Direct subscription lookup with strict user ownership check & honest status validation
   if (!foundPayment && subscriptionId) {
     try {
       const sub = await dodo.subscriptions.retrieve(subscriptionId);
+      const mapped = mapDodoSubscriptionStatus(sub?.status);
       if (
         sub &&
-        (sub.status === "active" || (sub.status as any) === "on_hold" || (sub.status as any) === "trialing") &&
-        (!sub.metadata?.userId || (sub.metadata as any).userId === userId)
+        (mapped === "active" || mapped === "trialing") &&
+        doesDodoRecordBelongToUser(sub, userId, userEmail)
       ) {
         foundSubscription = sub;
       }
     } catch (e: any) {
-      console.warn(`[Verify] Could not retrieve subscription by ID ${subscriptionId}:`, e.message);
+      console.warn(`[Dodo Verify] Could not retrieve subscription ${subscriptionId}:`, e?.message);
     }
   }
 
-  // 3. If not found directly, scan recent payments by user metadata
+  // 3. Fallback: scan recent payments strictly belonging to this user
   if (!foundPayment && !foundSubscription) {
     try {
       const payments = dodo.payments.list({ page_size: 20 });
       for await (const payment of payments) {
         if (
-          payment.metadata &&
-          (payment.metadata as any).userId === userId &&
-          (payment.status === "succeeded" || payment.status === "processing")
+          payment.status === "succeeded" &&
+          doesDodoRecordBelongToUser(payment, userId, userEmail)
         ) {
           foundPayment = payment;
           break;
         }
       }
     } catch (listErr: any) {
-      console.warn(`[Verify] Error scanning recent payments:`, listErr.message);
+      console.warn("[Dodo Verify] Error scanning recent payments:", listErr?.message);
     }
   }
 
-  // 4. If still not found, scan recent subscriptions by user metadata
+  // 4. Fallback: scan recent active subscriptions strictly belonging to this user
   if (!foundPayment && !foundSubscription) {
     try {
       const subs = dodo.subscriptions.list({ page_size: 20 });
       for await (const sub of subs) {
+        const mapped = mapDodoSubscriptionStatus(sub?.status);
         if (
-          sub.metadata &&
-          (sub.metadata as any).userId === userId &&
-          (sub.status === "active" || (sub.status as any) === "trialing")
+          (mapped === "active" || mapped === "trialing") &&
+          doesDodoRecordBelongToUser(sub, userId, userEmail)
         ) {
           foundSubscription = sub;
           break;
         }
       }
     } catch (listErr: any) {
-      console.warn(`[Verify] Error scanning recent subscriptions:`, listErr.message);
+      console.warn("[Dodo Verify] Error scanning recent subscriptions:", listErr?.message);
     }
   }
 
@@ -89,66 +106,68 @@ async function syncPaymentForUser(
     return { success: false, reason: "no_payment_found" };
   }
 
-  // Determine the plan from the product_id
+  // Resolve canonical plan tier from Dodo product_id
   const rawProductId = foundPayment
-    ? (foundPayment.product_id || (foundPayment.product_cart && foundPayment.product_cart[0]?.product_id))
-    : (foundSubscription?.product_id);
-  
-  let resolvedPlanId = "pro";
-  if (
-    rawProductId === "pdt_0NqOHdBLk0mXOwlVKsvuu" ||
-    rawProductId === "pdt_0NewgKeXYMkBEofXpxy9Z" ||
-    rawProductId === "unlimited" ||
-    rawProductId === "enterprise"
-  ) {
-    resolvedPlanId = "unlimited";
-  } else if (
-    rawProductId === "pdt_0NqOH0eHaZwO6jYa8QIrG" ||
-    rawProductId === "pdt_0Newfu26VwAPCKJBoT8z5" ||
-    rawProductId === "pro"
-  ) {
-    resolvedPlanId = "pro";
-  } else {
-    const matchedPlan = PLANS.find(p => p.priceId === rawProductId || p.id === rawProductId);
-    resolvedPlanId = (matchedPlan?.id as string) || rawProductId || "pro";
-  }
+    ? foundPayment.product_id || (foundPayment.product_cart && foundPayment.product_cart[0]?.product_id)
+    : foundSubscription?.product_id;
 
-  const todayDate = new Date().toISOString().split("T")[0];
+  const resolvedPlanId = normalizePlanIdForStorage(rawProductId, "pro");
+  const resolvedStatus = foundSubscription
+    ? mapDodoSubscriptionStatus(foundSubscription.status)
+    : "active";
+
   const customerId = foundPayment
-    ? (foundPayment.customer?.customer_id || (foundPayment as any).customer_id)
-    : (foundSubscription?.customer?.customer_id || (foundSubscription as any).customer_id);
+    ? foundPayment.customer?.customer_id || (foundPayment as any).customer_id
+    : foundSubscription?.customer?.customer_id || (foundSubscription as any).customer_id;
   const resolvedSubId = foundPayment?.subscription_id || foundSubscription?.subscription_id || null;
   const resolvedPayId = foundPayment?.payment_id || null;
-  const nextBilling = foundSubscription?.next_billing_date 
-    || new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+  const nextBilling =
+    foundSubscription?.next_billing_date ||
+    new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
 
-  // Upsert the subscription into Supabase
+  // Preserve existing daily_ai_applies_count & daily_usage_date so re-verifying cannot reset quotas
+  const { data: existingSub } = await adminSupabase
+    .from("subscriptions")
+    .select("daily_ai_applies_count, daily_usage_date")
+    .eq("user_id", userId)
+    .maybeSingle();
+
+  const todayDate = new Date().toISOString().split("T")[0];
+  const preserveCount =
+    existingSub?.daily_usage_date &&
+    String(existingSub.daily_usage_date).split("T")[0] === todayDate &&
+    typeof existingSub.daily_ai_applies_count === "number"
+      ? existingSub.daily_ai_applies_count
+      : 0;
+
   const { error } = await adminSupabase
     .from("subscriptions")
-    .upsert({
-      user_id: userId,
-      dodo_customer_id: customerId || null,
-      dodo_subscription_id: resolvedSubId,
-      dodo_payment_id: resolvedPayId,
-      last_payment_details: foundPayment || foundSubscription,
-      plan_id: resolvedPlanId,
-      status: "active",
-      daily_ai_applies_count: 0,
-      daily_usage_date: todayDate,
-      current_period_end: nextBilling,
-      updated_at: new Date().toISOString(),
-    }, { onConflict: "user_id" });
+    .upsert(
+      {
+        user_id: userId,
+        dodo_customer_id: customerId || null,
+        dodo_subscription_id: resolvedSubId,
+        dodo_payment_id: resolvedPayId,
+        last_payment_details: foundPayment || foundSubscription,
+        plan_id: resolvedPlanId,
+        status: resolvedStatus,
+        daily_ai_applies_count: preserveCount,
+        daily_usage_date: todayDate,
+        current_period_end: nextBilling,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: "user_id" }
+    );
 
   if (error) {
-    console.error("[Verify] Supabase upsert error:", error);
+    console.error("[Dodo Verify] Supabase upsert error:", error.message);
     throw error;
   }
 
-  console.log(`[Verify] Subscription synced for user ${userId}, plan: ${resolvedPlanId}`);
-  return { 
-    success: true, 
-    planId: resolvedPlanId, 
-    payment: foundPayment || foundSubscription 
+  return {
+    success: true,
+    planId: resolvedPlanId,
+    status: resolvedStatus,
   };
 }
 
@@ -158,30 +177,22 @@ async function syncPaymentForUser(
  */
 export async function GET(req: Request) {
   const { searchParams, origin } = new URL(req.url);
-  const paymentId = searchParams.get('payment_id');
-  const subscriptionId = searchParams.get('subscription_id');
-  const rawRedirect = searchParams.get('redirect') || '/dashboard';
-  const isMobile = searchParams.get('mobile') === 'true';
-
-  let safeRedirect = '/dashboard';
-  if (
-    rawRedirect &&
-    rawRedirect.startsWith('/') &&
-    !rawRedirect.startsWith('//') &&
-    !rawRedirect.toLowerCase().includes('javascript:')
-  ) {
-    safeRedirect = rawRedirect;
-  }
+  const paymentId = searchParams.get("payment_id");
+  const subscriptionId = searchParams.get("subscription_id");
+  const safeRedirect = sanitizeWebRedirectPath(searchParams.get("redirect"), "/dashboard");
+  const isMobile = searchParams.get("mobile") === "true";
 
   try {
     const supabase = await createClient();
-    const { data: { user } } = await supabase.auth.getUser();
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
 
-    if (user) {
-      await syncPaymentForUser(user.id, paymentId, subscriptionId);
+    if (user && verifyLimiter.check(user.id).allowed) {
+      await syncPaymentForUser(user.id, user.email, paymentId, subscriptionId);
     }
   } catch (err: any) {
-    console.warn('[Verify GET] Warning syncing payment:', err.message);
+    console.warn("[Dodo Verify GET] Warning syncing payment:", err?.message);
   }
 
   if (isMobile) {
@@ -190,31 +201,44 @@ export async function GET(req: Request) {
     );
   }
 
-  const separator = safeRedirect.includes('?') ? '&' : '?';
+  const separator = safeRedirect.includes("?") ? "&" : "?";
   return NextResponse.redirect(`${origin}${safeRedirect}${separator}payment=success`);
 }
 
 /**
  * POST /api/dodopayments/verify
- * Called by client after user returns from Dodo checkout
+ * Called explicitly after checkout return or manual "Sync / Restore Purchase" action
  */
 export async function POST(req: Request) {
   try {
     const supabase = await createClient();
-    const { data: { user } } = await supabase.auth.getUser();
+    const {
+      data: { user },
+      error: authError,
+    } = await supabase.auth.getUser();
 
-    if (!user) {
+    if (authError || !user) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    const body = await req.json().catch(() => ({}));
-    const paymentId = body.paymentId || body.payment_id || null;
-    const subscriptionId = body.subscriptionId || body.subscription_id || null;
+    const limit = verifyLimiter.check(user.id);
+    if (!limit.allowed) {
+      return NextResponse.json(
+        { error: "Too many verification requests. Please wait a moment." },
+        { status: 429, headers: { "Retry-After": String(limit.retryAfterSec) } }
+      );
+    }
 
-    const result = await syncPaymentForUser(user.id, paymentId, subscriptionId);
+    const rawBody = await req.json().catch(() => ({}));
+    const parsed = VerifyPostSchema.safeParse(rawBody);
+    const paymentId = parsed.success ? parsed.data.paymentId || parsed.data.payment_id || null : null;
+    const subscriptionId = parsed.success
+      ? parsed.data.subscriptionId || parsed.data.subscription_id || null
+      : null;
+
+    const result = await syncPaymentForUser(user.id, user.email, paymentId, subscriptionId);
 
     if (!result.success) {
-      // Fallback: check if user already has an active subscription in our DB
       const adminSupabase = createAdminClient();
       const { data: existingSub } = await adminSupabase
         .from("subscriptions")
@@ -222,24 +246,25 @@ export async function POST(req: Request) {
         .eq("user_id", user.id)
         .maybeSingle();
 
-      if (existingSub && existingSub.status === "active") {
-        return NextResponse.json({ 
+      if (existingSub && (existingSub.status === "active" || existingSub.status === "trialing")) {
+        return NextResponse.json({
           status: "already_active",
-          planId: existingSub.plan_id 
+          planId: existingSub.plan_id,
         });
       }
 
-      console.log(`[Verify] No successful payment or subscription found for user ${user.id}`);
       return NextResponse.json({ status: "no_payment_found" });
     }
 
-    return NextResponse.json({ 
+    return NextResponse.json({
       status: "synced",
       planId: result.planId,
     });
-
   } catch (err: any) {
-    console.error("[Verify] Error:", err.message);
-    return NextResponse.json({ error: err.message }, { status: 500 });
+    console.error("[Dodo Verify POST] Error:", err?.message || err);
+    return NextResponse.json(
+      { error: "Unable to verify payment status right now. Please try again shortly." },
+      { status: 500 }
+    );
   }
 }

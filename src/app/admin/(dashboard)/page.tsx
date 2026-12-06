@@ -19,6 +19,8 @@ import {
   Calendar,
   Activity
 } from "lucide-react";
+import { toast } from "sonner";
+import { DEFAULT_SYSTEM_QUOTAS } from "@/config/planCatalog";
 import type { ExecutiveFinancialOverview } from "@shared/types";
 
 export default function AdminExecutiveDashboard() {
@@ -70,10 +72,11 @@ export default function AdminExecutiveDashboard() {
       }
 
       setActionSuccess(`Successfully granted 30-Day Pro subscription to user.`);
+      toast.success("Granted 30-Day Pro subscription.");
       setTimeout(() => setActionSuccess(null), 4000);
       fetchOverview();
     } catch (err: any) {
-      alert(err.message || "Failed to grant plan");
+      toast.error(err.message || "Failed to grant plan");
     } finally {
       setGiftingUserId(null);
     }
@@ -195,9 +198,9 @@ export default function AdminExecutiveDashboard() {
             {data?.activeSubscribersCount || 0}
           </div>
           <div className="mt-2 flex items-center justify-between text-xs font-medium text-slate-500">
-            <span>Pro vs Unlimited</span>
+            <span>Pro vs Accelerator</span>
             <span className="font-bold text-purple-700">
-              {data?.proCount || 0} Pro · {data?.unlimitedCount || 0} Unl
+              {data?.proCount || 0} Pro · {data?.unlimitedCount || 0} Accel
             </span>
           </div>
         </div>
@@ -231,7 +234,7 @@ export default function AdminExecutiveDashboard() {
               </h2>
             </div>
             <p className="text-xs text-slate-500 mt-0.5">
-              Active candidates who hit their daily 2 AI applies quota today. High probability conversion targets.
+              Starter candidates who reached the {DEFAULT_SYSTEM_QUOTAS.free_daily_ai_applies}-apply trial quota today. High-probability conversion targets.
             </p>
           </div>
           <Link
@@ -327,7 +330,7 @@ export default function AdminExecutiveDashboard() {
               <span className="font-bold text-slate-900">${data?.grossRevenueThisMonth || 0}</span>
             </div>
             <div className="flex justify-between items-center text-xs">
-              <span className="text-slate-500 font-medium">Gemini 2.0 Flash AI Overheads</span>
+              <span className="text-slate-500 font-medium">Gemini AI API Overheads (This Month)</span>
               <span className="font-bold text-red-600">-${data?.totalAiCostThisMonth || 0}</span>
             </div>
             <div className="pt-2 border-t border-slate-100 flex justify-between items-center text-xs">

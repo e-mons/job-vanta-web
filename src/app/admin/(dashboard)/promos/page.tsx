@@ -15,6 +15,8 @@ import {
   ShieldCheck,
   AlertCircle
 } from "lucide-react";
+import { toast } from "sonner";
+import { PLAN_DISPLAY_NAMES, PLAN_PRICING_MONTHLY_USD } from "@/config/planCatalog";
 import type { PromoCode } from "@shared/types";
 
 export default function AdminPromosPage() {
@@ -66,10 +68,11 @@ export default function AdminPromosPage() {
       }
 
       setToastMessage(`Promo code ${!currentActive ? "activated" : "deactivated"} successfully.`);
+      toast.success(`Promo code ${!currentActive ? "activated" : "deactivated"}.`);
       fetchPromos();
       setTimeout(() => setToastMessage(null), 3000);
     } catch (err: any) {
-      alert(err.message || "Failed to toggle promo code");
+      toast.error(err.message || "Failed to toggle promo code");
     }
   };
 
@@ -96,6 +99,7 @@ export default function AdminPromosPage() {
       }
 
       setToastMessage(`Promo code ${code.toUpperCase()} successfully launched!`);
+      toast.success(`Promo code ${code.toUpperCase()} launched!`);
       setIsCreateOpen(false);
       setCode("");
       setMaxRedemptions("");
@@ -103,7 +107,7 @@ export default function AdminPromosPage() {
       fetchPromos();
       setTimeout(() => setToastMessage(null), 4000);
     } catch (err: any) {
-      alert(err.message || "Failed to create promo code");
+      toast.error(err.message || "Failed to create promo code");
     } finally {
       setCreating(false);
     }
@@ -341,7 +345,7 @@ export default function AdminPromosPage() {
                     type="number"
                     required
                     min={1}
-                    max={discountType === "percentage" ? 100 : 99}
+                    max={discountType === "percentage" ? 100 : 500}
                     value={discountValue}
                     onChange={(e) => setDiscountValue(Number(e.target.value))}
                     className="w-full h-10 px-3 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-900 focus:outline-none focus:border-blue-500"
@@ -360,8 +364,8 @@ export default function AdminPromosPage() {
                     className="w-full h-10 px-3 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 focus:outline-none focus:border-blue-500"
                   >
                     <option value="all">All Plans</option>
-                    <option value="pro">Pro ($29) Only</option>
-                    <option value="unlimited">Unlimited ($99) Only</option>
+                    <option value="pro">{PLAN_DISPLAY_NAMES.pro} (${PLAN_PRICING_MONTHLY_USD.pro}) Only</option>
+                    <option value="unlimited">{PLAN_DISPLAY_NAMES.unlimited} (${PLAN_PRICING_MONTHLY_USD.unlimited}) Only</option>
                   </select>
                 </div>
 

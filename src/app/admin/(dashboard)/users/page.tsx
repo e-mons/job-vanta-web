@@ -16,13 +16,17 @@ import {
   SlidersHorizontal,
   Sliders
 } from "lucide-react";
+import { toast } from "sonner";
+import { PLAN_DISPLAY_NAMES, PLAN_PRICING_MONTHLY_USD } from "@/config/planCatalog";
 import type { AdminUserRecord } from "@shared/types";
 
 export default function AdminUsersPage() {
   const [users, setUsers] = useState<AdminUserRecord[]>([]);
+  const [totalRegisteredCount, setTotalRegisteredCount] = useState<number>(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   // Gift Plan Modal
@@ -35,24 +39,32 @@ export default function AdminUsersPage() {
   // Reset Usage State
   const [resettingId, setResettingId] = useState<string | null>(null);
 
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearch(search.trim()), 300);
+    return () => clearTimeout(timer);
+  }, [search]);
+
   const fetchUsers = useCallback(async () => {
     try {
       setLoading(true);
       setError(null);
       const params = new URLSearchParams();
-      if (search.trim()) params.set("search", search.trim());
+      if (debouncedSearch) params.set("search", debouncedSearch);
       params.set("limit", "50");
 
       const res = await fetch(`/api/admin/users?${params.toString()}`);
       if (!res.ok) throw new Error("Failed to load candidate users");
       const json = await res.json();
       setUsers(json.users || []);
+      setTotalRegisteredCount(
+        typeof json.totalCount === "number" ? json.totalCount : (json.users || []).length
+      );
     } catch (err: any) {
       setError(err.message || "Could not fetch users");
     } finally {
       setLoading(false);
     }
-  }, [search]);
+  }, [debouncedSearch]);
 
   useEffect(() => {
     fetchUsers();
@@ -76,10 +88,11 @@ export default function AdminUsersPage() {
       }
 
       setToastMessage("User daily applies and quota counter reset to 0.");
+      toast.success("Candidate usage counters reset to 0.");
       fetchUsers();
       setTimeout(() => setToastMessage(null), 4000);
     } catch (err: any) {
-      alert(err.message || "Failed to reset quota");
+      toast.error(err.message || "Failed to reset quota");
     } finally {
       setResettingId(null);
     }
@@ -108,18 +121,19 @@ export default function AdminUsersPage() {
         throw new Error(err.error || "Failed to gift plan");
       }
 
-      setToastMessage(`Granted ${giftPlan.toUpperCase()} plan to ${giftModalUser.fullName} for ${giftDays} days.`);
+      setToastMessage(`Granted ${PLAN_DISPLAY_NAMES[giftPlan]} to ${giftModalUser.fullName} for ${giftDays} days.`);
+      toast.success(`Granted ${PLAN_DISPLAY_NAMES[giftPlan]} for ${giftDays} days.`);
       setGiftModalUser(null);
       fetchUsers();
       setTimeout(() => setToastMessage(null), 4000);
     } catch (err: any) {
-      alert(err.message || "Failed to grant plan");
+      toast.error(err.message || "Failed to grant plan");
     } finally {
       setGiftLoading(false);
     }
   };
 
-  const totalUsers = users.length;
+  const totalUsers = totalRegisteredCount;
   const paidCount = users.filter((u) => u.isSubscriber).length;
   const totalApps = users.reduce((acc, curr) => acc + (curr.applicationsCount || 0), 0);
 
@@ -236,6 +250,7 @@ export default function AdminUsersPage() {
                         </div>
                         <div>
                           <p className="font-bold text-slate-900">{u.fullName}</p>
+                          <p className="text-[11px] text-slate-500">{u.email}</p>
                           <p className="text-[10px] text-slate-400 font-mono">{u.id.slice(0, 8)}...</p>
                         </div>
                       </div>
@@ -362,7 +377,7 @@ export default function AdminUsersPage() {
                         : "bg-white text-slate-700 border-slate-200 hover:bg-slate-50"
                     }`}
                   >
-                    PRO ($29/mo tier)
+                    {PLAN_DISPLAY_NAMES.pro} (${PLAN_PRICING_MONTHLY_USD.pro}/mo)
                   </button>
                   <button
                     type="button"
@@ -373,7 +388,7 @@ export default function AdminUsersPage() {
                         : "bg-white text-slate-700 border-slate-200 hover:bg-slate-50"
                     }`}
                   >
-                    UNLIMITED ($99/mo tier)
+                    {PLAN_DISPLAY_NAMES.unlimited} (${PLAN_PRICING_MONTHLY_USD.unlimited}/mo)
                   </button>
                 </div>
               </div>

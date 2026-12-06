@@ -45,7 +45,7 @@ export async function buildApplicationQAContext(
   // 1. Fetch application record
   const { data: application, error: appError } = await supabase
     .from("job_applications")
-    .select("id, user_id, resume_id, status, metadata, resume_snapshot, created_at, updated_at")
+    .select("id, user_id, resume_id, status, crm_stage, metadata, resume_snapshot, created_at, updated_at")
     .eq("id", applicationId)
     .single();
 
@@ -175,10 +175,15 @@ export async function buildApplicationQAContext(
   };
   const sourceHash = computeQASourceHash(hashPayload);
 
+  const effectiveStatus =
+    application.crm_stage && application.crm_stage !== "applied"
+      ? application.crm_stage
+      : application.status || "applied";
+
   return {
     applicationId: application.id,
     userId: application.user_id,
-    status: application.status || "applied",
+    status: effectiveStatus,
     appliedAt: application.created_at,
     job: structuredJob,
     resume: structuredResume,

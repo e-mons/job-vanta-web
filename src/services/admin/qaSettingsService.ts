@@ -1,19 +1,14 @@
 import { createAdminClient } from "@/utils/supabase/admin";
 import { recordAdminAuditLog } from "./qaAuditService";
-import type { 
-  ApprovedGeminiModel, 
-  QASettings, 
-  PublicQASettings 
+import { qaSettingsUpdateSchema } from "@/utils/adminOpsHelpers";
+import {
+  APPROVED_GEMINI_MODELS,
+  type ApprovedGeminiModel,
+  type QASettings,
+  type PublicQASettings,
 } from "@shared/types/adminQa";
 
-export const APPROVED_GEMINI_MODELS: ApprovedGeminiModel[] = [
-  "gemini-3.8-flash",
-  "gemini-3.7-flash",
-  "gemini-3.6-flash",
-  "gemini-2.0-flash",
-  "gemini-1.5-flash",
-  "gemini-1.5-pro"
-];
+export { APPROVED_GEMINI_MODELS };
 
 let _cachedSettings: QASettings | null = null;
 let _cachedSettingsTime = 0;
@@ -26,7 +21,7 @@ export const DEFAULT_QA_SETTINGS: QASettings = {
   is_5min_refresh_enabled: true,
   is_story_bank_enabled: true,
   is_interview_learning_enabled: true,
-  active_gemini_model: "gemini-3.8-flash",
+  active_gemini_model: "gemini-2.5-flash",
   generation_timeout_ms: 30000,
   max_retries: 2,
   audio_retention_hours: 24,
@@ -86,7 +81,7 @@ export async function getPublicQASettings(): Promise<PublicQASettings> {
       .not("user_notice", "is", null)
       .order("created_at", { ascending: false })
       .limit(1)
-      .single();
+      .maybeSingle();
 
     if (data?.user_notice) {
       activeIncidentNotice = data.user_notice;
@@ -114,7 +109,7 @@ export async function updateQASettings(
   adminContext: { adminId: string; adminEmail: string },
   reason?: string
 ): Promise<QASettings> {
-  // 1. Model Allowlist Validation
+  // 1. Model Allowlist & Strict Zod Validation (blocks mass-assignment & out-of-range values)
   if (updates.active_gemini_model) {
     if (!APPROVED_GEMINI_MODELS.includes(updates.active_gemini_model as ApprovedGeminiModel)) {
       throw new Error(
@@ -123,35 +118,17 @@ export async function updateQASettings(
     }
   }
 
-  // 2. Safe Bounds Checks
-  if (updates.generation_timeout_ms !== undefined) {
-    if (updates.generation_timeout_ms < 5000 || updates.generation_timeout_ms > 120000) {
-      throw new Error("Generation timeout must be between 5,000ms and 120,000ms");
-    }
+  const parsed = qaSettingsUpdateSchema.safeParse(updates);
+  if (!parsed.success) {
+    const firstIssue = parsed.error.issues[0];
+    throw new Error(firstIssue?.message || "Invalid Q&A settings update payload");
   }
 
-  if (updates.max_retries !== undefined) {
-    if (updates.max_retries < 0 || updates.max_retries > 5) {
-      throw new Error("Max retries must be between 0 and 5");
-    }
-  }
-
-  if (updates.audio_retention_hours !== undefined) {
-    if (updates.audio_retention_hours < 1 || updates.audio_retention_hours > 720) {
-      throw new Error("Audio retention must be between 1 hour and 720 hours (30 days)");
-    }
-  }
-
-  if (updates.rate_limit_per_hour !== undefined) {
-    if (updates.rate_limit_per_hour < 5 || updates.rate_limit_per_hour > 500) {
-      throw new Error("Rate limit per hour must be between 5 and 500");
-    }
-  }
-
+  const validatedUpdates = parsed.data;
   const previousSettings = await getQASettings();
 
   const payloadToUpdate = {
-    ...updates,
+    ...validatedUpdates,
     updated_at: new Date().toISOString(),
     updated_by: adminContext.adminId,
   };

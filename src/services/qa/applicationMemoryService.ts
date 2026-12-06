@@ -1,9 +1,8 @@
 import { createClient } from "@/utils/supabase/server";
 import { QAAuthorizationError, QANotFoundError } from "./qaContextBuilder";
-import type { 
-  ApplicationMemory, 
-  UserCareerConfirmation, 
-  ApplicationQAContext 
+import type {
+  ApplicationMemory,
+  UserCareerConfirmation,
 } from "@shared/types/qa";
 
 /**
@@ -34,9 +33,10 @@ export function calculateTotalExperienceYears(
       }
     } else if (fourDigitYears && fourDigitYears.length === 1) {
       const start = parseInt(fourDigitYears[0], 10);
-      const end = (lower.includes("present") || lower.includes("current") || lower.includes("now"))
-        ? currentYear
-        : start + 1;
+      const end =
+        lower.includes("present") || lower.includes("current") || lower.includes("now")
+          ? currentYear
+          : start + 1;
       if (start <= end && start >= 1970) {
         ranges.push([start, end]);
       }
@@ -70,9 +70,19 @@ export function calculateTotalExperienceYears(
   return totalYears;
 }
 
+function firstNonEmpty(...values: Array<unknown>): string | null {
+  for (const v of values) {
+    if (typeof v === "string" && v.trim().length > 0) {
+      return v.trim();
+    }
+  }
+  return null;
+}
+
 /**
  * Reconstructs the complete Application Memory for an application.
- * Distinguishes Historical Application Truth (what was submitted) vs Career Truth (current profile).
+ * Distinguishes Historical Application Truth (what was submitted, including `filled_fields`)
+ * vs Career Truth (current primary resume + profile + active confirmations).
  */
 export async function buildApplicationMemory(
   applicationId: string,
@@ -94,19 +104,24 @@ export async function buildApplicationMemory(
 
   // 2. IDOR / Ownership authorization check
   if (application.user_id !== authenticatedUserId) {
-    throw new QAAuthorizationError("You are not authorized to view Application Memory for this application");
+    throw new QAAuthorizationError(
+      "You are not authorized to view Application Memory for this application"
+    );
   }
 
   const meta = application.metadata || {};
+  const filledFields: Record<string, string> =
+    application.filled_fields && typeof application.filled_fields === "object"
+      ? application.filled_fields
+      : {};
   const companyName = meta.company || meta.companyName || "Target Employer";
   const jobTitle = meta.title || meta.jobTitle || "Target Role";
-  const appliedAt = application.created_at || new Date().toISOString();
+  const appliedAt = application.submitted_at || application.created_at || new Date().toISOString();
 
   // 3. Resolve Application Truth (Submitted Snapshot)
   let submittedResumeContent: any = application.resume_snapshot || null;
   let hasSnapshot = !!application.resume_snapshot;
 
-  // Fallback for legacy applications
   if (!submittedResumeContent && application.resume_id) {
     const { data: liveResume } = await supabase
       .from("resumes")
@@ -120,50 +135,115 @@ export async function buildApplicationMemory(
   }
 
   const submittedSkills: string[] = submittedResumeContent?.skills || [];
-  const submittedExp: { company: string; role: string; dates: string }[] = (submittedResumeContent?.experience || []).map((exp: any) => ({
+  const submittedExp: { company: string; role: string; dates: string }[] = (
+    submittedResumeContent?.experience || []
+  ).map((exp: any) => ({
     company: exp.company || "",
     role: exp.role || "",
     dates: exp.dates || "",
   }));
   const submittedExpYears = calculateTotalExperienceYears(submittedExp);
 
-  // Application-specific answers and statements
-  const submittedAnswers: Record<string, string> = 
-    meta.answers || 
-    meta.application_answers || 
-    meta.custom_answers || 
-    {};
+  // Merge metadata answers + actual Auto-Apply `filled_fields` (preserving exact submitted truth)
+  const rawMetaAnswers: Record<string, string> =
+    meta.answers || meta.application_answers || meta.custom_answers || {};
+  const submittedAnswers: Record<string, string> = {};
+  for (const [k, v] of Object.entries({ ...rawMetaAnswers, ...filledFields })) {
+    if (v !== null && v !== undefined && String(v).trim().length > 0) {
+      submittedAnswers[k] = String(v).trim();
+    }
+  }
 
-  const statedSalary = meta.salary || meta.expected_salary || meta.salary_expectation || submittedAnswers["salary"] || null;
-  const statedNotice = meta.notice_period || meta.noticePeriod || submittedAnswers["notice_period"] || null;
-  const statedAvailability = meta.availability || submittedAnswers["availability"] || null;
-  const statedRelocation = meta.relocation || submittedAnswers["relocation"] || null;
-  const statedAuth = meta.work_authorization || submittedAnswers["work_authorization"] || null;
+  const statedSalary = firstNonEmpty(
+    filledFields.salaryExpectation,
+    filledFields.salary_expectation,
+    meta.expected_salary,
+    meta.salary_expectation,
+    submittedAnswers.salary,
+    submittedAnswers.salaryExpectation,
+    meta.salary
+  );
+  const statedNotice = firstNonEmpty(
+    filledFields.noticePeriod,
+    filledFields.notice_period,
+    meta.notice_period,
+    meta.noticePeriod,
+    submittedAnswers.notice_period,
+    submittedAnswers.noticePeriod
+  );
+  const statedAvailability = firstNonEmpty(
+    filledFields.availability,
+    meta.availability,
+    submittedAnswers.availability
+  );
+  const statedRelocation = firstNonEmpty(
+    filledFields.willingToRelocate,
+    filledFields.willing_to_relocate,
+    meta.relocation,
+    meta.willing_to_relocate,
+    submittedAnswers.relocation,
+    submittedAnswers.willingToRelocate
+  );
+  const statedAuth = firstNonEmpty(
+    filledFields.workAuthorization,
+    filledFields.work_authorization,
+    meta.work_authorization,
+    submittedAnswers.work_authorization,
+    submittedAnswers.workAuthorization
+  );
 
-  // 4. Resolve Career Truth (Current Live Profile / Resumes + Active Confirmations)
-  const { data: latestResumes } = await supabase
-    .from("resumes")
-    .select("id, title, content, updated_at")
-    .eq("user_id", authenticatedUserId)
-    .order("updated_at", { ascending: false })
-    .limit(1);
+  // 4. Resolve Career Truth (Prefer `is_primary` resume, then most recently updated + confirmations + details)
+  const fetchCurrentDetails = async () => {
+    try {
+      const query = supabase
+        .from("user_application_details")
+        .select("salary_expectation")
+        .eq("user_id", authenticatedUserId);
+      if (typeof query?.maybeSingle === "function") {
+        return await query.maybeSingle();
+      }
+      if (typeof query?.single === "function") {
+        return await query.single();
+      }
+      return { data: null };
+    } catch {
+      return { data: null };
+    }
+  };
 
-  const currentResume = latestResumes && latestResumes.length > 0 ? latestResumes[0] : null;
+  const [{ data: latestResumes }, { data: userConfirmations }, { data: currentDetails }] =
+    await Promise.all([
+      supabase
+        .from("resumes")
+        .select("id, title, content, is_primary, updated_at")
+        .eq("user_id", authenticatedUserId)
+        .order("updated_at", { ascending: false })
+        .limit(5),
+      supabase
+        .from("user_career_confirmations")
+        .select("*")
+        .eq("user_id", authenticatedUserId)
+        .order("created_at", { ascending: false }),
+      fetchCurrentDetails(),
+    ]);
+
+  const resumeList = Array.isArray(latestResumes)
+    ? latestResumes
+    : latestResumes
+      ? [latestResumes]
+      : [];
+  const currentResume =
+    resumeList.find((r: any) => r.is_primary) || resumeList[0] || null;
   const currentContent = currentResume?.content || submittedResumeContent || {};
   const currentSkills: string[] = currentContent?.skills || [];
-  const currentExp: { company: string; role: string; dates: string }[] = (currentContent?.experience || []).map((exp: any) => ({
+  const currentExp: { company: string; role: string; dates: string }[] = (
+    currentContent?.experience || []
+  ).map((exp: any) => ({
     company: exp.company || "",
     role: exp.role || "",
     dates: exp.dates || "",
   }));
   const currentExpYears = calculateTotalExperienceYears(currentExp);
-
-  // Fetch active global career confirmations
-  const { data: userConfirmations } = await supabase
-    .from("user_career_confirmations")
-    .select("*")
-    .eq("user_id", authenticatedUserId)
-    .order("created_at", { ascending: false });
 
   const activeConfirmations: UserCareerConfirmation[] = userConfirmations || [];
 
@@ -171,10 +251,28 @@ export async function buildApplicationMemory(
   const submittedSkillSet = new Set(submittedSkills.map((s: string) => s.toLowerCase()));
   const newSkills = currentSkills.filter((s: string) => !submittedSkillSet.has(s.toLowerCase()));
 
-  const submittedRolesSet = new Set(submittedExp.map((e: { company: string; role: string }) => `${e.company.toLowerCase()}-${e.role.toLowerCase()}`));
+  const submittedRolesSet = new Set(
+    submittedExp.map(
+      (e: { company: string; role: string }) =>
+        `${e.company.toLowerCase()}-${e.role.toLowerCase()}`
+    )
+  );
   const modifiedRoles = currentExp
-    .filter((e: { company: string; role: string }) => !submittedRolesSet.has(`${e.company.toLowerCase()}-${e.role.toLowerCase()}`))
+    .filter(
+      (e: { company: string; role: string }) =>
+        !submittedRolesSet.has(`${e.company.toLowerCase()}-${e.role.toLowerCase()}`)
+    )
     .map((e: { company: string; role: string }) => `${e.role} at ${e.company}`);
+
+  const currentSalaryExpectation = firstNonEmpty(
+    application.salary_offered,
+    currentDetails?.salary_expectation
+  );
+  const salaryRangeChanged = Boolean(
+    statedSalary &&
+      currentSalaryExpectation &&
+      statedSalary.toLowerCase() !== currentSalaryExpectation.toLowerCase()
+  );
 
   return {
     applicationId,
@@ -206,7 +304,7 @@ export async function buildApplicationMemory(
       experienceYearsDiff: currentExpYears - submittedExpYears,
       newSkillsAddedSinceSubmission: newSkills,
       rolesModifiedSinceSubmission: modifiedRoles,
-      salaryRangeChanged: false,
+      salaryRangeChanged,
     },
     provenance: {
       sourceSnapshotId: application.resume_id || null,

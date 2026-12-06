@@ -2,11 +2,31 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/utils/supabase/server";
 import { v4 as uuidv4 } from "uuid";
 import crypto from "crypto";
+import {
+  buildJobKey,
+  computeLightweightCompatibilityScore,
+  extractResumeProfile,
+  ExtractedResumeProfile,
+} from "@/utils/jobCompatibility";
+import { createUserRateLimiter } from "@/utils/resumeEditorAi";
+import {
+  JobSearchRequestSchema,
+  SUPPORTED_PLATFORMS,
+  type SupportedPlatform,
+  buildRoleAnchoredFallbackQueries,
+  cleanSnippetText,
+  extractExperienceLevelFromListing,
+  extractJobTypeFromListing,
+  extractLocationFromListing,
+  extractSalary,
+  isValidAtsJobUrl,
+} from "@/utils/jobSearchHelpers";
 
 export const maxDuration = 60;
+export const dynamic = "force-dynamic";
 
-const BRAVE_API_KEY = process.env.BRAVE_SEARCH_API_KEY?.trim() || "";
 const MIN_INTERVAL_MS = parseInt(process.env.BRAVE_SEARCH_MIN_INTERVAL_MS || "1100", 10);
+const searchRateLimiter = createUserRateLimiter(25, 15 * 60 * 1000);
 
 // Global timestamp to guarantee rate-limit spacing across sequential Brave API calls
 let lastBraveCallTime = 0;
@@ -20,7 +40,7 @@ async function throttleBraveCall(): Promise<void> {
   lastBraveCallTime = Date.now();
 }
 
-export type SupportedPlatform = "greenhouse" | "lever" | "workable" | "wellfound";
+export type { SupportedPlatform };
 
 interface BraveSearchResultItem {
   title: string;
@@ -35,62 +55,28 @@ interface BraveSearchResultItem {
   };
 }
 
-interface ParsedJobMetadata {
-  title: string;
-  company: string;
-  companyLogo: string;
-  location: string;
-  salary: string | null;
-  jobType: string;
-  experienceLevel: string;
-  description: string;
-  tags: string[];
-  matchScore: number;
-  jobUrl: string;
-  sourceUrl: string;
-  platform: SupportedPlatform;
-}
-
-/**
- * Clean HTML entities and bold tags returned in search snippets
- */
-function cleanSnippetText(text: string): string {
-  return text
-    .replace(/<[^>]*>/g, "")
-    .replace(/&#x27;/g, "'")
-    .replace(/&quot;/g, '"')
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&nbsp;/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
 /**
  * Parse clean Job Title and Company Name from platform-specific search titles
  */
-function parseTitleAndCompany(rawTitle: string, platform: SupportedPlatform, url: string): { title: string; company: string } {
-  let clean = cleanSnippetText(rawTitle);
+function parseTitleAndCompany(
+  rawTitle: string,
+  platform: SupportedPlatform,
+  url: string
+): { title: string; company: string } {
+  const clean = cleanSnippetText(rawTitle);
 
-  // Platform specific cleanups
   if (platform === "greenhouse") {
-    // "Job Application for Senior Frontend Engineer at Re:Build Manufacturing"
     const m1 = clean.match(/^Job Application for (.+?) at (.+?)(?: - Greenhouse)?$/i);
     if (m1) return { title: m1[1].trim(), company: m1[2].trim() };
 
-    // "[Company] - [Role]"
     const m2 = clean.match(/^(.+?)\s*-\s*(.+?)(?: \| Greenhouse)?$/i);
     if (m2 && !m2[1].toLowerCase().includes("job application")) {
       return { company: m2[1].trim(), title: m2[2].trim() };
     }
 
-    // "[Role] at [Company]"
     const m3 = clean.match(/^(.+?)\s+at\s+(.+?)(?: \| Greenhouse)?$/i);
     if (m3) return { title: m3[1].trim(), company: m3[2].trim() };
   } else if (platform === "lever") {
-    // "Jobgether - AEM - Technical Lead / Frontend development Lead"
-    // "CoderPad - Senior Software Engineer, Fullstack"
     const parts = clean.split(" - ");
     if (parts.length >= 2) {
       const company = parts[0].trim();
@@ -98,14 +84,14 @@ function parseTitleAndCompany(rawTitle: string, platform: SupportedPlatform, url
       return { company, title: role };
     }
   } else if (platform === "workable") {
-    // "Frontend Software Engineer (Typescript) - ALTEN MÉXICO - Application"
-    const cleaned = clean.replace(/\s*-\s*Application$/i, "").replace(/\s*-\s*Workable$/i, "");
+    const cleaned = clean
+      .replace(/\s*-\s*Application$/i, "")
+      .replace(/\s*-\s*Workable$/i, "");
     const parts = cleaned.split(" - ");
     if (parts.length >= 2) {
       return { title: parts[0].trim(), company: parts[1].trim() };
     }
   } else if (platform === "wellfound") {
-    // "Senior Software Engineer, Front End at Axle Health • Santa Monica | Wellfound"
     const cleaned = clean.replace(/\s*\|\s*Wellfound$/i, "");
     const bulletParts = cleaned.split(" • ");
     const mainPart = bulletParts[0] || cleaned;
@@ -119,94 +105,95 @@ function parseTitleAndCompany(rawTitle: string, platform: SupportedPlatform, url
     }
   }
 
-  // Generic fallback if patterns did not catch
   const dashSplit = clean.split(" - ");
   if (dashSplit.length >= 2) {
-    return { title: dashSplit[0].trim(), company: dashSplit[1].replace(/\|.*$/, "").trim() };
+    return {
+      title: dashSplit[0].trim(),
+      company: dashSplit[1].replace(/\|.*$/, "").trim(),
+    };
   }
 
-  // Extract company domain from URL if available
   try {
     const parsedUrl = new URL(url);
     const pathParts = parsedUrl.pathname.split("/").filter(Boolean);
-    const guessedCompany = pathParts[0] || "Leading Tech Company";
+    const guessedCompany = pathParts[0] || "Hiring Company";
     return {
-      title: clean.replace(/\s*\|.*$/, "").trim() || "Software Engineer",
+      title: clean.replace(/\s*\|.*$/, "").trim() || "Open Role",
       company: guessedCompany.charAt(0).toUpperCase() + guessedCompany.slice(1),
     };
   } catch {
-    return { title: clean || "Software Opportunity", company: "Innovative Company" };
+    return { title: clean || "Open Role", company: "Hiring Company" };
   }
 }
 
 /**
- * Extract salary from snippet or null
+ * Load valid cached AI compatibility scores for the user so job search cards
+ * reflect any deep Gemini analyses already computed.
  */
-function extractSalary(snippet: string): string | null {
-  const salaryRegex = /\$\d{2,3}(?:,\d{3})*(?:k|K)?(?:\s*-\s*\$\d{2,3}(?:,\d{3})*(?:k|K)?)?(?:\s*(?:\/|per)\s*(?:yr|year|hr|hour|mo|month))?/;
-  const match = snippet.match(salaryRegex);
-  if (match) return match[0];
-  return null;
-}
+async function loadCachedAiScores(
+  supabase: any,
+  userId: string,
+  resumeId: string | null,
+  jobs: any[]
+): Promise<Map<string, { score: number; verdict: string }>> {
+  const scoreMap = new Map<string, { score: number; verdict: string }>();
+  if (!userId || jobs.length === 0) return scoreMap;
 
-/**
- * Deterministic match score calculation based on candidate skills and role keywords
- */
-function calculateMatchScore(
-  jobTitle: string,
-  description: string,
-  candidateSkills: string[],
-  targetRole: string
-): { score: number; tags: string[] } {
-  const combined = `${jobTitle} ${description}`.toLowerCase();
-  const matchedTags: string[] = [];
+  const jobKeys = Array.from(
+    new Set(
+      jobs.map((j) =>
+        buildJobKey({
+          id: j.id,
+          job_url: j.job_url,
+          applyLink: j.applyLink,
+          title: j.title,
+          company: j.company,
+          location: j.location,
+        })
+      )
+    )
+  );
 
-  const commonTech = [
-    "React", "Next.js", "TypeScript", "JavaScript", "Node.js", "Python", 
-    "Go", "Rust", "Java", "AWS", "GCP", "PostgreSQL", "GraphQL", "Docker",
-    "Tailwind", "System Design", "Microservices", "REST API", "CI/CD", "Vue"
-  ];
+  if (jobKeys.length === 0) return scoreMap;
 
-  // Check candidate skills first
-  for (const s of candidateSkills) {
-    if (combined.includes(s.toLowerCase().trim())) {
-      matchedTags.push(s);
+  let q = supabase
+    .from("job_compatibility_analyses")
+    .select("job_key, overall_score, verdict, updated_at")
+    .eq("user_id", userId)
+    .in("job_key", jobKeys)
+    .gt("expires_at", new Date().toISOString())
+    .order("updated_at", { ascending: false });
+
+  if (resumeId) {
+    q = q.eq("resume_id", resumeId);
+  }
+
+  const { data } = await q;
+  if (Array.isArray(data)) {
+    for (const row of data) {
+      if (!scoreMap.has(row.job_key)) {
+        scoreMap.set(row.job_key, {
+          score: row.overall_score,
+          verdict: row.verdict,
+        });
+      }
     }
   }
 
-  // Supplement with common tech from job description
-  for (const t of commonTech) {
-    if (matchedTags.length >= 6) break;
-    if (combined.includes(t.toLowerCase()) && !matchedTags.some(m => m.toLowerCase() === t.toLowerCase())) {
-      matchedTags.push(t);
-    }
-  }
-
-  if (matchedTags.length === 0) {
-    matchedTags.push(...candidateSkills.slice(0, 3));
-  }
-
-  // Calculate score between 75% and 98%
-  let baseScore = 75;
-  if (targetRole && combined.includes(targetRole.toLowerCase())) {
-    baseScore += 10;
-  }
-  const skillBonus = Math.min(13, matchedTags.length * 3);
-  const finalScore = Math.min(98, baseScore + skillBonus);
-
-  return { score: finalScore, tags: matchedTags.slice(0, 6) };
+  return scoreMap;
 }
 
 /**
- * Call Brave Search API with throttling and query formatting
+ * Call Brave Search API with throttling, bounded timeout, and query formatting
  */
 async function searchBravePlatform(
   siteQuery: string,
   keywords: string,
-  freshness = "pw",
-  count = 10
+  freshness = "pm",
+  count = 15
 ): Promise<BraveSearchResultItem[]> {
-  if (!BRAVE_API_KEY) {
+  const apiKey = process.env.BRAVE_SEARCH_API_KEY?.trim() || "";
+  if (!apiKey) {
     console.warn("[JobSearch] BRAVE_SEARCH_API_KEY is not configured!");
     return [];
   }
@@ -217,7 +204,7 @@ async function searchBravePlatform(
   const params = new URLSearchParams({
     q: fullQuery,
     count: count.toString(),
-    freshness: freshness,
+    freshness,
   });
 
   const url = `https://api.search.brave.com/res/v1/web/search?${params.toString()}`;
@@ -226,9 +213,10 @@ async function searchBravePlatform(
     const res = await fetch(url, {
       method: "GET",
       headers: {
-        "X-Subscription-Token": BRAVE_API_KEY,
+        "X-Subscription-Token": apiKey,
         Accept: "application/json",
       },
+      signal: AbortSignal.timeout(10000),
     });
 
     if (!res.ok) {
@@ -239,14 +227,11 @@ async function searchBravePlatform(
     const data = await res.json();
     return data.web?.results || [];
   } catch (err: any) {
-    console.error("[JobSearch] Brave Search error:", err.message);
+    console.error("[JobSearch] Brave Search error:", err?.message || err);
     return [];
   }
 }
 
-/**
- * Platform site queries
- */
 const PLATFORM_SITES: Record<SupportedPlatform, string> = {
   greenhouse: "site:job-boards.greenhouse.io OR site:boards.greenhouse.io",
   lever: "site:jobs.lever.co",
@@ -254,97 +239,179 @@ const PLATFORM_SITES: Record<SupportedPlatform, string> = {
   wellfound: "site:wellfound.com/jobs",
 };
 
+/**
+ * Record search in `job_search_history` (deduped against immediate identical repeat).
+ */
+async function recordSearchHistory(
+  supabase: any,
+  userId: string,
+  searchQuery: string,
+  location: string
+): Promise<void> {
+  const q = searchQuery.trim();
+  if (!q) return;
+  try {
+    const { data: latest } = await supabase
+      .from("job_search_history")
+      .select("search_query, location")
+      .eq("user_id", userId)
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (
+      latest &&
+      latest.search_query?.toLowerCase() === q.toLowerCase() &&
+      (latest.location || "").toLowerCase() === (location || "").toLowerCase()
+    ) {
+      return;
+    }
+
+    await supabase.from("job_search_history").insert({
+      user_id: userId,
+      search_query: q,
+      location: location.trim() || null,
+    });
+  } catch {
+    // Non-blocking
+  }
+}
+
 export async function POST(req: NextRequest) {
   try {
-    const body = await req.json();
-    const {
-      resumeId,
-      resumeData,
-      skills = [],
-      filters = {},
-      platforms = ["greenhouse", "lever", "workable", "wellfound"],
-      query = "",
-    } = body;
-
     const supabase = await createClient();
     const {
       data: { user },
+      error: authError,
     } = await supabase.auth.getUser();
 
-    // 1. Resolve Resume Data (fetch from DB if ID passed without inline content)
-    let candidateSkills: string[] = Array.isArray(skills) ? skills : [];
-    let candidateRole = query || "";
+    if (authError || !user) {
+      return NextResponse.json(
+        { success: false, jobs: [], error: "Unauthorized. Please sign in to search jobs." },
+        { status: 401 }
+      );
+    }
+
+    let rawBody: unknown;
+    try {
+      rawBody = await req.json();
+    } catch {
+      return NextResponse.json(
+        { success: false, jobs: [], error: "Invalid JSON request body." },
+        { status: 400 }
+      );
+    }
+
+    const parsed = JobSearchRequestSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      return NextResponse.json(
+        {
+          success: false,
+          jobs: [],
+          error: parsed.error.issues[0]?.message || "Invalid search parameters.",
+        },
+        { status: 400 }
+      );
+    }
+
+    const {
+      resumeId,
+      resumeData,
+      skills,
+      filters,
+      platforms,
+      query,
+      forceRefresh,
+      freshness,
+    } = parsed.data;
+
+    const explicitQuery = (query || filters?.query || "").trim();
+
+    // 1. Resolve Resume Data (requested resume, or user's primary resume for authentic scoring)
+    let candidateSkills: string[] = Array.isArray(skills) ? [...skills] : [];
+    let candidateRole = explicitQuery;
     let candidateLocation = filters?.location || "";
     let resumeRecord: any = null;
+    let resolvedResumeId: string | null = resumeId || null;
 
-    if (user && resumeId) {
+    if (resumeId) {
       const { data: dbResume } = await supabase
         .from("resumes")
         .select("*")
         .eq("id", resumeId)
         .eq("user_id", user.id)
-        .single();
+        .maybeSingle();
 
       if (dbResume) {
         resumeRecord = dbResume;
-        const content = dbResume.content || {};
-        if (candidateSkills.length === 0 && Array.isArray(content.skills)) {
-          candidateSkills = content.skills;
-        }
-        if (!candidateRole) {
-          // Derive role from experience or summary
-          const latestExp = content.experience?.[0];
-          if (latestExp?.role) {
-            candidateRole = latestExp.role;
-          }
-        }
-        if (!candidateLocation && content.personalInfo?.location) {
-          candidateLocation = content.personalInfo.location;
-        }
+        resolvedResumeId = dbResume.id;
+      }
+    } else {
+      const { data: primaryResume } = await supabase
+        .from("resumes")
+        .select("*")
+        .eq("user_id", user.id)
+        .order("is_primary", { ascending: false })
+        .order("updated_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+      if (primaryResume) {
+        resumeRecord = primaryResume;
+        resolvedResumeId = primaryResume.id;
       }
     }
 
-    // Fallback to inline resumeData if passed
-    if (!resumeRecord && resumeData?.content) {
-      const content = resumeData.content;
-      if (candidateSkills.length === 0 && Array.isArray(content.skills)) {
-        candidateSkills = content.skills;
+    const resumeProfile: ExtractedResumeProfile | null = resumeRecord
+      ? extractResumeProfile(resumeRecord)
+      : resumeData?.content
+      ? extractResumeProfile({
+          id: resumeId || "",
+          title: resumeData.title || "Resume",
+          content: resumeData.content,
+        })
+      : null;
+
+    if (resumeProfile) {
+      if (candidateSkills.length === 0 && resumeProfile.skills.length > 0) {
+        candidateSkills = resumeProfile.skills;
       }
-      if (!candidateRole && content.experience?.[0]?.role) {
-        candidateRole = content.experience[0].role;
+      if (!candidateRole && resumeProfile.roles[0]) {
+        candidateRole = resumeProfile.roles[0];
       }
-      if (!candidateLocation && content.personalInfo?.location) {
-        candidateLocation = content.personalInfo.location;
+      if (!candidateLocation && resumeProfile.location) {
+        candidateLocation = resumeProfile.location;
       }
     }
 
     if (!candidateRole && candidateSkills.length > 0) {
-      candidateRole = `${candidateSkills[0]} Engineer`;
+      candidateRole = candidateSkills[0];
     }
     if (!candidateRole) {
       candidateRole = "Software Engineer";
     }
 
     // 2. Compute Deterministic Search Fingerprint
-    const selectedPlatforms: SupportedPlatform[] = (
-      Array.isArray(platforms) && platforms.length > 0
-        ? platforms
-        : ["greenhouse", "lever", "workable", "wellfound"]
-    ) as SupportedPlatform[];
+    const selectedPlatforms: SupportedPlatform[] = Array.from(
+      new Set(platforms && platforms.length > 0 ? platforms : [...SUPPORTED_PLATFORMS])
+    ).sort();
 
-    selectedPlatforms.sort();
-    const sortedSkills = [...candidateSkills].sort();
+    const sortedSkills = [...candidateSkills]
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .sort();
 
     const fingerprintPayload = {
-      resumeId: resumeId || "no_resume",
+      resumeId: resolvedResumeId || "no_resume",
+      scoringVersion: "v3_truthful",
       platforms: selectedPlatforms,
       skills: sortedSkills,
-      location: filters?.location || candidateLocation || "",
+      location: (filters?.location || candidateLocation || "").toLowerCase(),
       radius: filters?.radius || "25",
-      isRemote: !!filters?.isRemote,
-      jobType: filters?.jobType || "Full-time",
-      experienceLevel: filters?.experienceLevel || "Mid-level",
-      query: query || "",
+      isRemote: Boolean(filters?.isRemote),
+      jobType: filters?.jobType || "All Types",
+      experienceLevel: filters?.experienceLevel || "All Levels",
+      query: explicitQuery.toLowerCase(),
     };
 
     const searchFingerprint = crypto
@@ -352,156 +419,202 @@ export async function POST(req: NextRequest) {
       .update(JSON.stringify(fingerprintPayload))
       .digest("hex");
 
-    // 3. Check Supabase 6-Hour Cache
-    if (user && resumeId) {
+    // 3. Check Supabase 6-Hour Cache (Cached responses do NOT consume live search rate limit!)
+    if (!forceRefresh) {
       const sixHoursAgo = new Date(Date.now() - 6 * 60 * 60 * 1000).toISOString();
 
-      const { data: cachedJobs, error: cacheError } = await supabase
+      let cacheQuery = supabase
         .from("jobs")
         .select("*")
         .eq("user_id", user.id)
-        .eq("resume_id", resumeId)
         .eq("search_fingerprint", searchFingerprint)
         .gte("fetched_at", sixHoursAgo)
-        .order("match_score", { ascending: false });
+        .order("match_score", { ascending: false, nullsFirst: false });
+
+      if (resolvedResumeId) {
+        cacheQuery = cacheQuery.eq("resume_id", resolvedResumeId);
+      }
+
+      const { data: cachedJobs, error: cacheError } = await cacheQuery;
 
       if (!cacheError && cachedJobs && cachedJobs.length > 0) {
-        console.log(`[JobSearch] Returning ${cachedJobs.length} cached jobs (6-hour valid) for fingerprint ${searchFingerprint.slice(0, 8)}`);
-
-        // Check plan limits
-        const maxJobs = await getUserPlanLimit(supabase, user.id);
-        const sliced = maxJobs === Infinity ? cachedJobs : cachedJobs.slice(0, maxJobs);
+        const aiScoreMap = await loadCachedAiScores(
+          supabase,
+          user.id,
+          resolvedResumeId,
+          cachedJobs
+        );
+        const enriched = cachedJobs.map((j: any) => {
+          const jk = buildJobKey(j);
+          const aiHit = aiScoreMap.get(jk);
+          return formatDbJobToStoreJob(
+            aiHit
+              ? {
+                  ...j,
+                  match_score: aiHit.score,
+                  compatibility_verdict: aiHit.verdict,
+                  is_ai_scored: true,
+                }
+              : j
+          );
+        });
 
         return NextResponse.json({
           success: true,
-          jobs: sliced.map(formatDbJobToStoreJob),
+          jobs: enriched,
           cached: true,
           fetchedAt: cachedJobs[0].fetched_at,
-          total: cachedJobs.length,
+          total: enriched.length,
+          query: candidateRole,
         });
       }
+    }
 
-      // If older than 6 hours or fingerprint changed, clear old cached jobs for this resume to prevent database clutter
+    // Rate-limit live external Brave API searches (25 per 15 minutes per user)
+    const rateCheck = searchRateLimiter.check(user.id);
+    if (!rateCheck.allowed) {
+      return NextResponse.json(
+        {
+          success: false,
+          jobs: [],
+          error: `Live search rate limit reached. Please wait ${Math.ceil(
+            rateCheck.retryAfterSec / 60
+          )} minute(s) and try again.`,
+          code: "RATE_LIMITED",
+        },
+        {
+          status: 429,
+          headers: { "Retry-After": String(rateCheck.retryAfterSec) },
+        }
+      );
+    }
+
+    // Clean only stale rows (>24h old) or exact same fingerprint on forceRefresh so open /jobs/[id] deep links stay valid
+    const twentyFourHoursAgo = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+    await supabase
+      .from("jobs")
+      .delete()
+      .eq("user_id", user.id)
+      .lt("fetched_at", twentyFourHoursAgo);
+
+    if (forceRefresh) {
       await supabase
         .from("jobs")
         .delete()
         .eq("user_id", user.id)
-        .eq("resume_id", resumeId);
+        .eq("search_fingerprint", searchFingerprint);
     }
 
-    // 4. Multi-Tier Progressive Search via Brave Search API
-    console.log(`[JobSearch] Executing Brave Search across [${selectedPlatforms.join(", ")}] for "${candidateRole}"`);
+    // 4. Role-Anchored Progressive Search via Brave Search API
+    const queryTiers = buildRoleAnchoredFallbackQueries({
+      role: candidateRole,
+      skills: candidateSkills,
+      location: filters?.location || candidateLocation || "",
+      isRemote: Boolean(filters?.isRemote),
+      experienceLevel: filters?.experienceLevel,
+      jobType: filters?.jobType,
+    });
 
-    let rawResults: { item: BraveSearchResultItem; platform: SupportedPlatform }[] = [];
-    const locationStr = filters?.isRemote ? "Remote" : (candidateLocation ? candidateLocation.split(",")[0].trim() : "Remote");
-    const cleanExpLevel = (filters?.experienceLevel || "").replace(/-level$/i, "").trim();
-    const expKeyword = (cleanExpLevel && cleanExpLevel !== "Mid" && !candidateRole.toLowerCase().includes(cleanExpLevel.toLowerCase())) ? cleanExpLevel : "";
-    const jobTypeKeyword = (filters?.jobType && filters.jobType !== "Full-time") ? `"${filters.jobType}"` : "";
-    const topSkill = candidateSkills[0] ? `"${candidateSkills[0]}"` : "";
+    const rawResults: { item: BraveSearchResultItem; platform: SupportedPlatform }[] = [];
+    const seenRawUrls = new Set<string>();
 
-    // Tier 1: Platform search with up to 20 results per platform
+    const pushUniqueValid = (items: BraveSearchResultItem[], platform: SupportedPlatform) => {
+      for (const item of items) {
+        if (!item?.url || seenRawUrls.has(item.url)) continue;
+        if (!isValidAtsJobUrl(item.url, platform)) continue;
+        seenRawUrls.add(item.url);
+        rawResults.push({ item, platform });
+      }
+    };
+
+    // Tier 1: Exact role + top skill + location
     for (const p of selectedPlatforms) {
       const site = PLATFORM_SITES[p];
-      const primaryKeywords = `"${candidateRole}" ${expKeyword} ${jobTypeKeyword} ${topSkill} ${locationStr}`.replace(/\s+/g, " ").trim();
-      let items = await searchBravePlatform(site, primaryKeywords, "pm", 20);
+      const items = await searchBravePlatform(site, queryTiers.tier1, freshness, 20);
+      pushUniqueValid(items, p);
 
-      // Per-platform resilience: if a platform returns fewer than 5 jobs (due to strict quote constraints),
-      // give it a relaxed query so Lever, Workable, Wellfound also contribute abundant verified jobs
-      if (items.length < 5) {
-        const broadRole = candidateRole.replace(/^(Senior|Junior|Lead|Staff|Principal|Associate)\s+/i, "");
-        const relaxedKeywords = `"${broadRole}" ${expKeyword} ${locationStr}`.replace(/\s+/g, " ").trim();
-        const relaxedItems = await searchBravePlatform(site, relaxedKeywords, "pm", 20);
-        items = [...items, ...relaxedItems];
-      }
-
-      for (const item of items) {
-        rawResults.push({ item, platform: p });
+      const platformCount = rawResults.filter((r) => r.platform === p).length;
+      if (platformCount < 5 && queryTiers.tier1Relaxed !== queryTiers.tier1) {
+        const relaxedItems = await searchBravePlatform(
+          site,
+          queryTiers.tier1Relaxed,
+          freshness,
+          20
+        );
+        pushUniqueValid(relaxedItems, p);
       }
     }
 
-    // Tier 2: If low overall results (< 25), widen location / remote search across selected platforms
-    if (rawResults.length < 25) {
-      console.log(`[JobSearch] Tier 1 yielded ${rawResults.length} jobs. Expanding to Tier 2 (Location / Remote widening)...`);
+    // Tier 2: Drop quotes & broaden location while staying anchored to candidateRole
+    if (rawResults.length < 18) {
       for (const p of selectedPlatforms) {
         const site = PLATFORM_SITES[p];
-        const tier2Keywords = `${candidateRole} ${candidateSkills[0] || ""} Remote`.trim();
-        const items = await searchBravePlatform(site, tier2Keywords, "pm", 20);
-        for (const item of items) {
-          if (!rawResults.some(r => r.item.url === item.url)) {
-            rawResults.push({ item, platform: p });
-          }
-        }
+        const items = await searchBravePlatform(site, queryTiers.tier2, freshness, 20);
+        pushUniqueValid(items, p);
       }
     }
 
-    // Tier 3: If still low results (< 25), widen skill & role keywords across platforms
-    if (rawResults.length < 25) {
-      console.log(`[JobSearch] Expanding to Tier 3 (Skill & Tech Stack Widening)...`);
-      const coreSkill = candidateSkills[0] || "Software";
+    // Tier 3: Broaden with candidate's own role + top skills (never hardcoded Software Engineer)
+    if (rawResults.length < 12 && queryTiers.tier3 !== queryTiers.tier2) {
       for (const p of selectedPlatforms) {
         const site = PLATFORM_SITES[p];
-        const tier3Keywords = `${coreSkill} Developer Remote`.trim();
-        const items = await searchBravePlatform(site, tier3Keywords, "pm", 20);
-        for (const item of items) {
-          if (!rawResults.some(r => r.item.url === item.url)) {
-            rawResults.push({ item, platform: p });
-          }
-        }
+        const items = await searchBravePlatform(site, queryTiers.tier3, "py", 20);
+        pushUniqueValid(items, p);
       }
     }
 
-    // Tier 4: The Ultimate Guarantee — Global platform engineering search
-    if (rawResults.length < 15) {
-      console.log(`[JobSearch] Tier 4: Global platform tech opportunity guarantee...`);
-      for (const p of selectedPlatforms) {
-        const site = PLATFORM_SITES[p];
-        const tier4Keywords = "Software Engineer Remote";
-        const items = await searchBravePlatform(site, tier4Keywords, "pm", 20);
-        for (const item of items) {
-          if (!rawResults.some(r => r.item.url === item.url)) {
-            rawResults.push({ item, platform: p });
-          }
-        }
-      }
-    }
-
-    // 5. Deduplicate and Normalize Results
-    const seenUrls = new Set<string>();
-    const normalizedJobs: any[] = [];
-
-    // Preload user's saved and applied jobs to reflect status accurately
+    // 5. Normalize Results Truthfully (NO fabricated salaries, real location extraction)
     const userSavedUrlSet = new Set<string>();
     const userAppliedUrlSet = new Set<string>();
 
-    if (user) {
-      const { data: savedEntries } = await supabase
-        .from("saved_jobs")
-        .select("job_url, metadata")
-        .eq("user_id", user.id);
-      savedEntries?.forEach(s => {
-        if (s.job_url) userSavedUrlSet.add(s.job_url);
-        if (s.metadata?.applyLink) userSavedUrlSet.add(s.metadata.applyLink);
-      });
+    const [{ data: savedEntries }, { data: appEntries }] = await Promise.all([
+      supabase.from("saved_jobs").select("job_url, metadata").eq("user_id", user.id),
+      supabase.from("job_applications").select("metadata").eq("user_id", user.id),
+    ]);
 
-      const { data: appEntries } = await supabase
-        .from("job_applications")
-        .select("metadata")
-        .eq("user_id", user.id);
-      appEntries?.forEach(a => {
-        if (a.metadata?.applyLink) userAppliedUrlSet.add(a.metadata.applyLink);
-      });
-    }
+    savedEntries?.forEach((s: any) => {
+      if (s.job_url) userSavedUrlSet.add(s.job_url);
+      if (s.metadata?.applyLink) userSavedUrlSet.add(s.metadata.applyLink);
+    });
+
+    appEntries?.forEach((a: any) => {
+      if (a.metadata?.applyLink) userAppliedUrlSet.add(a.metadata.applyLink);
+      if (a.metadata?.job_url) userAppliedUrlSet.add(a.metadata.job_url);
+    });
+
+    const fetchedAtIso = new Date().toISOString();
+    const normalizedJobs: any[] = [];
 
     for (const { item, platform } of rawResults) {
-      if (seenUrls.has(item.url)) continue;
-      seenUrls.add(item.url);
-
       const snippet = cleanSnippetText(item.description || "");
       const { title, company } = parseTitleAndCompany(item.title, platform, item.url);
-      const salary = extractSalary(snippet);
-      const { score, tags } = calculateMatchScore(title, snippet, candidateSkills, candidateRole);
+      const salary = extractSalary(`${item.title} ${snippet}`);
+      const { location: extractedLocation, isRemote: detectedRemote } =
+        extractLocationFromListing(
+          item.title,
+          snippet,
+          platform,
+          filters?.location || candidateLocation,
+          Boolean(filters?.isRemote)
+        );
+      const jobType = extractJobTypeFromListing(title, snippet, filters?.jobType);
+      const experienceLevel = extractExperienceLevelFromListing(
+        title,
+        snippet,
+        filters?.experienceLevel
+      );
 
-      // Construct company logo domain
+      const { score, tags } = computeLightweightCompatibilityScore(
+        {
+          title,
+          description: snippet,
+          experience_level: experienceLevel,
+        },
+        resumeProfile,
+        candidateSkills,
+        candidateRole
+      );
+
       const companyDomain = company
         .toLowerCase()
         .replace(/[^a-z0-9]/g, "")
@@ -511,63 +624,88 @@ export async function POST(req: NextRequest) {
       const isSaved = userSavedUrlSet.has(item.url);
       const isApplied = userAppliedUrlSet.has(item.url);
 
-      const jobRecord = {
+      normalizedJobs.push({
         id: uuidv4(),
-        user_id: user?.id || null,
-        resume_id: resumeId || null,
+        user_id: user.id,
+        resume_id: resolvedResumeId || null,
         search_fingerprint: searchFingerprint,
         platform,
         title,
         company,
         company_logo: companyLogo,
-        location: filters?.isRemote ? "100% Remote" : (candidateLocation || "Remote / Hybrid"),
-        salary: salary || (score > 90 ? "$130k - $175k" : "$110k - $150k"),
-        job_type: filters?.jobType || "Full-time",
-        experience_level: filters?.experienceLevel || (score > 90 ? "Senior-level" : "Mid-level"),
-        description: snippet || "Click Apply Now to view complete job responsibilities and submit your application on the official platform.",
+        location: extractedLocation,
+        salary, // Honest: null when undisclosed
+        job_type: jobType,
+        experience_level: experienceLevel,
+        description:
+          snippet ||
+          "Open the listing on the official employer board to inspect full responsibilities and requirements.",
         tags,
         match_score: score,
         job_url: item.url,
         source_url: item.url,
         applied_status: isApplied ? "applied" : "not_applied",
         saved_status: isSaved,
-        fetched_at: new Date().toISOString(),
-        created_at: new Date().toISOString(),
-      };
-
-      normalizedJobs.push(jobRecord);
+        fetched_at: fetchedAtIso,
+        created_at: fetchedAtIso,
+        _detected_remote: detectedRemote,
+      });
     }
 
-    // Sort jobs by match_score descending
-    normalizedJobs.sort((a, b) => b.match_score - a.match_score);
-
-    // 6. Save to Supabase `jobs` Table (if user logged in)
-    if (user && normalizedJobs.length > 0) {
-      const recordsToInsert = normalizedJobs.map(j => ({
-        ...j,
-        user_id: user.id,
-      }));
-
-      const { error: insertError } = await supabase
-        .from("jobs")
-        .insert(recordsToInsert);
-
-      if (insertError) {
-        console.error("[JobSearch] Error persisting jobs to Supabase:", insertError.message);
-      } else {
-        console.log(`[JobSearch] Successfully cached ${recordsToInsert.length} jobs in Supabase for user ${user.id}`);
+    // Overlay any cached deep AI compatibility scores for this user
+    if (normalizedJobs.length > 0) {
+      const aiScoreMap = await loadCachedAiScores(
+        supabase,
+        user.id,
+        resolvedResumeId,
+        normalizedJobs
+      );
+      for (const j of normalizedJobs) {
+        const aiHit = aiScoreMap.get(buildJobKey(j));
+        if (aiHit) {
+          j.match_score = aiHit.score;
+          j.compatibility_verdict = aiHit.verdict;
+          j.is_ai_scored = true;
+        }
       }
     }
 
-    // 7. Plan Limits & Response
-    const maxJobs = user ? await getUserPlanLimit(supabase, user.id) : 6;
-    const displayedJobs = maxJobs === Infinity ? normalizedJobs : normalizedJobs.slice(0, maxJobs);
+    // Sort jobs by match_score descending
+    normalizedJobs.sort((a, b) => (b.match_score ?? -1) - (a.match_score ?? -1));
+
+    // 6. Persist to Supabase `jobs` Table + Record Search History
+    if (normalizedJobs.length > 0) {
+      const recordsToInsert = normalizedJobs.map((j) => {
+        const {
+          compatibility_verdict: _v,
+          is_ai_scored: _a,
+          _detected_remote: _r,
+          ...dbCols
+        } = j;
+        return {
+          ...dbCols,
+          user_id: user.id,
+        };
+      });
+
+      const { error: insertError } = await supabase.from("jobs").insert(recordsToInsert);
+      if (insertError) {
+        console.error("[JobSearch] Error persisting jobs to Supabase:", insertError.message);
+      }
+    }
+
+    await recordSearchHistory(
+      supabase,
+      user.id,
+      explicitQuery || candidateRole,
+      filters?.isRemote ? "Remote" : filters?.location || candidateLocation || ""
+    );
 
     return NextResponse.json({
       success: true,
-      jobs: displayedJobs.map(formatDbJobToStoreJob),
+      jobs: normalizedJobs.map(formatDbJobToStoreJob),
       cached: false,
-      fetchedAt: new Date().toISOString(),
+      fetchedAt: fetchedAtIso,
       total: normalizedJobs.length,
       query: candidateRole,
     });
@@ -577,26 +715,28 @@ export async function POST(req: NextRequest) {
       {
         success: false,
         jobs: [],
-        error: error.message || "Failed to discover matching jobs. Please try again.",
+        error: error?.message || "Failed to discover matching jobs. Please try again.",
       },
       { status: 500 }
     );
   }
 }
 
-/**
- * Format DB job row to Store Job interface
- */
 function formatDbJobToStoreJob(dbJob: any) {
+  const isRemote =
+    typeof dbJob._detected_remote === "boolean"
+      ? dbJob._detected_remote
+      : Boolean(dbJob.location?.toLowerCase().includes("remote"));
+
   return {
     id: dbJob.id,
     title: dbJob.title,
     company: dbJob.company,
     companyLogo: dbJob.company_logo,
     company_logo: dbJob.company_logo,
-    location: dbJob.location || "Remote",
-    isRemote: dbJob.location?.toLowerCase().includes("remote") ?? true,
-    salary: dbJob.salary,
+    location: dbJob.location || "Location on listing",
+    isRemote,
+    salary: dbJob.salary || null,
     applyLink: dbJob.job_url,
     job_url: dbJob.job_url,
     source_url: dbJob.source_url,
@@ -604,24 +744,26 @@ function formatDbJobToStoreJob(dbJob: any) {
     type: dbJob.job_type || "Full-time",
     job_type: dbJob.job_type || "Full-time",
     employmentType: dbJob.job_type || "Full-time",
-    experience_level: dbJob.experience_level || "Mid-level",
-    source: dbJob.platform ? `${dbJob.platform.charAt(0).toUpperCase() + dbJob.platform.slice(1)} Verified` : "Direct Verified",
+    experience_level: dbJob.experience_level || null,
+    source: dbJob.platform
+      ? `${dbJob.platform.charAt(0).toUpperCase() + dbJob.platform.slice(1)} Verified`
+      : "Direct Verified",
     platform: dbJob.platform,
     postedAt: dbJob.fetched_at || dbJob.created_at || new Date().toISOString(),
     fetched_at: dbJob.fetched_at,
     skills: Array.isArray(dbJob.tags) ? dbJob.tags : [],
     tags: Array.isArray(dbJob.tags) ? dbJob.tags : [],
-    match_score: dbJob.match_score || 85,
-    matchScore: dbJob.match_score || 85,
+    match_score:
+      typeof dbJob.match_score === "number" && dbJob.match_score > 0
+        ? dbJob.match_score
+        : null,
+    matchScore:
+      typeof dbJob.match_score === "number" && dbJob.match_score > 0
+        ? dbJob.match_score
+        : null,
+    compatibilityVerdict: dbJob.compatibility_verdict || null,
+    isAiScored: Boolean(dbJob.is_ai_scored),
     applied_status: dbJob.applied_status || "not_applied",
     saved_status: dbJob.saved_status || false,
   };
-}
-
-/**
- * Helper to get user search visibility limit.
- * All verified opportunities are open for discovery across all tiers.
- */
-async function getUserPlanLimit(_supabase: any, _userId: string): Promise<number> {
-  return Infinity;
 }

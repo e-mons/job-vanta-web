@@ -1,10 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireAdminPermission } from "@/services/admin/adminAuthService";
+import { requireAdminRole } from "@/services/admin/adminAuthService";
 import { AdminFinancialService } from "@/services/admin/adminFinancialService";
+import { ADMIN_SECTION_ROLES, getAdminHttpStatus } from "@/utils/adminRbac";
 
-export async function GET(req: NextRequest) {
+export async function GET(_req: NextRequest) {
   try {
-    await requireAdminPermission();
+    await requireAdminRole(ADMIN_SECTION_ROLES.ai_costs);
 
     const telemetry = await AdminFinancialService.getAICostTelemetry();
 
@@ -16,7 +17,7 @@ export async function GET(req: NextRequest) {
     console.error("Admin AI costs error:", err);
     return NextResponse.json(
       { error: err.message || "Failed to load AI cost telemetry" },
-      { status: err.name === "AdminForbiddenError" ? 403 : 401 }
+      { status: getAdminHttpStatus(err) }
     );
   }
 }

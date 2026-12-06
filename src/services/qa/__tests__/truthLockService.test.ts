@@ -404,11 +404,13 @@ async function runTruthLockTests() {
   console.log("=========================================");
 
   if (failed > 0) {
-    process.exit(1);
+    throw new Error(`Truth Lock suite failed with ${failed} failing assertion(s)`);
   }
 }
 
-runTruthLockTests().catch((err) => {
-  console.error("Unhandled test runner exception:", err);
-  process.exit(1);
+import { describe, it } from "vitest";
+describe("Phase 3: Truth Lock & Application Memory", () => {
+  it("passes all truth lock assertions", async () => {
+    await runTruthLockTests();
+  });
 });

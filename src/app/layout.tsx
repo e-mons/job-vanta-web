@@ -1,5 +1,6 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import "./globals.css";
+import { PLAN_PRICING_MONTHLY_USD } from "@/config/planCatalog";
 
 const inter = {
   variable: "font-inter",
@@ -10,31 +11,25 @@ const outfit = {
 };
 
 export const metadata: Metadata = {
-  title: "JobVanta | AI-Powered Career Success Platform",
-  description: "Land your dream job with JobVanta. Build ATS-optimized resumes, find verified job matches, and get AI-driven career insights.",
-  keywords: ["job search", "AI resume builder", "career growth", "ATS optimization", "verified jobs"],
+  title: {
+    default: "JobVanta | AI-Powered Career Success Platform",
+    template: "%s | JobVanta",
+  },
+  description: "Land your dream job with JobVanta. Build ATS-optimized resumes, submit 1-tap automated applications, and ace interviews with Prepare Me.",
+  keywords: ["job search", "AI resume builder", "career growth", "ATS optimization", "interview prep", "verified jobs"],
   openGraph: {
     title: "JobVanta | AI-Powered Career Success Platform",
-    description: "Land your dream job with JobVanta. Build ATS-optimized resumes, find verified job matches, and get AI-driven career insights.",
+    description: "Land your dream job with JobVanta. Build ATS-optimized resumes, submit 1-tap automated applications, and ace interviews with Prepare Me.",
     url: "https://www.jobvanta.ai",
     siteName: "JobVanta",
-    images: [
-      {
-        url: "https://www.jobvanta.ai/og-image.png",
-        width: 1200,
-        height: 630,
-        alt: "JobVanta AI Career Platform Mockup Preview",
-      },
-    ],
     locale: "en_US",
     type: "website",
   },
   twitter: {
     card: "summary_large_image",
     title: "JobVanta | AI-Powered Career Success Platform",
-    description: "Land your dream job with JobVanta. Build ATS-optimized resumes, find verified job matches, and get AI-driven career insights.",
+    description: "Land your dream job with JobVanta. Build ATS-optimized resumes, submit 1-tap automated applications, and ace interviews with Prepare Me.",
     creator: "@jobvanta",
-    images: ["https://www.jobvanta.ai/og-image.png"],
   },
   icons: {
     icon: [
@@ -53,12 +48,10 @@ export const metadata: Metadata = {
   metadataBase: new URL("https://www.jobvanta.ai"),
 };
 
-export const viewport = {
+export const viewport: Viewport = {
   themeColor: "#ffffff",
   width: "device-width",
   initialScale: 1,
-  maximumScale: 1,
-  userScalable: false,
 };
 
 import { Toaster } from "sonner";
@@ -79,12 +72,29 @@ export default function RootLayout({
     "operatingSystem": "All",
     "url": "https://www.jobvanta.ai",
     "description": "Enterprise-grade AI-powered career platform providing ATS keyword scanning, resume builder, AI career coach chat, and direct job matching.",
-    "offers": {
-      "@type": "Offer",
-      "price": "0",
-      "priceCurrency": "USD",
-      "category": "Subscription"
-    },
+    "offers": [
+      {
+        "@type": "Offer",
+        "name": "Starter",
+        "price": String(PLAN_PRICING_MONTHLY_USD.free),
+        "priceCurrency": "USD",
+        "category": "Subscription"
+      },
+      {
+        "@type": "Offer",
+        "name": "Job Hunter Pro",
+        "price": String(PLAN_PRICING_MONTHLY_USD.pro),
+        "priceCurrency": "USD",
+        "category": "Subscription"
+      },
+      {
+        "@type": "Offer",
+        "name": "Career Accelerator",
+        "price": String(PLAN_PRICING_MONTHLY_USD.unlimited),
+        "priceCurrency": "USD",
+        "category": "Subscription"
+      }
+    ],
     "aggregateRating": {
       "@type": "AggregateRating",
       "ratingValue": "4.9",

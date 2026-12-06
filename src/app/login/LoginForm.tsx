@@ -25,6 +25,7 @@ import { classifyAuthError, type AuthErrorDetails } from "@/utils/authErrors";
 import { useSearchParams, useRouter } from "next/navigation";
 import { OtpCodeInput } from "@/components/auth/OtpCodeInput";
 import { createClient } from "@/utils/supabase/client";
+import { sanitizeRelativeRedirect } from "@/utils/safeRedirect";
 
 const loginSchema = z.object({
   email: z.string().email("Please enter a valid email address."),
@@ -35,7 +36,8 @@ type LoginFormValues = z.infer<typeof loginSchema>;
 
 export function LoginForm({ message }: { message?: string }) {
   const searchParams = useSearchParams();
-  const next = searchParams.get("next") || "/dashboard";
+  const next = sanitizeRelativeRedirect(searchParams.get("next"), "/dashboard");
+  const initialEmailParam = searchParams.get("email") || "";
   const router = useRouter();
 
   // Determine initial state from URL query param if present
@@ -54,6 +56,16 @@ export function LoginForm({ message }: { message?: string }) {
 
   // Unconfirmed email OTP mode
   const [isEnteringOtp, setIsEnteringOtp] = useState(false);
+  const [otpCooldown, setOtpCooldown] = useState(0);
+  const [otpInfoMessage, setOtpInfoMessage] = useState<string | null>(null);
+
+  // Real TOTP MFA (AAL2) challenge mode
+  const mfaParam = searchParams.get("mfa") === "required";
+  const [isEnteringMfa, setIsEnteringMfa] = useState(mfaParam);
+  const [mfaNextPath, setMfaNextPath] = useState(next);
+  const [mfaCode, setMfaCode] = useState("");
+  const [mfaError, setMfaError] = useState<string | null>(null);
+  const [isVerifyingMfa, setIsVerifyingMfa] = useState(false);
 
   const handleGoogleSignIn = async () => {
     setIsGoogleLoading(true);
@@ -86,27 +98,94 @@ export function LoginForm({ message }: { message?: string }) {
     formState: { errors, isSubmitting },
   } = useForm<LoginFormValues>({
     resolver: zodResolver(loginSchema),
+    defaultValues: {
+      email: initialEmailParam,
+    },
   });
 
   const enteredEmail = watch("email") || "";
+
+  const openUnconfirmedOtpFlow = async (targetEmail: string) => {
+    try {
+      const res = await resendSignupOtp(targetEmail);
+      if (res.success) {
+        setOtpCooldown(res.retryAfterSeconds ?? 60);
+        setOtpInfoMessage(
+          `Your email isn't verified yet. We just sent a fresh 6-digit code to ${targetEmail}.`
+        );
+      } else if (res.retryAfterSeconds && res.retryAfterSeconds > 0) {
+        setOtpCooldown(res.retryAfterSeconds);
+        setOtpInfoMessage(
+          `A verification code was recently sent to ${targetEmail}. Please enter it below (check Spam/Junk if needed).`
+        );
+      } else {
+        setOtpCooldown(0);
+        setOtpInfoMessage(null);
+      }
+    } catch {
+      setOtpCooldown(0);
+      setOtpInfoMessage(null);
+    }
+    setIsEnteringOtp(true);
+  };
 
   const onSubmit = async (data: LoginFormValues) => {
     setAuthError(null);
     setResendStatus(null);
     setSuccessBanner(null);
 
+    const cleanEmail = data.email.trim().toLowerCase();
     const formData = new FormData();
-    formData.append("email", data.email);
+    formData.append("email", cleanEmail);
     formData.append("password", data.password);
     if (next) formData.append("next", next);
 
     const result = await login(formData);
+    if (result?.mfaRequired) {
+      setMfaNextPath(sanitizeRelativeRedirect(result.next, next));
+      setMfaCode("");
+      setMfaError(null);
+      setIsEnteringMfa(true);
+      return;
+    }
     if (result && !result.success && result.error) {
       setAuthError(result.error);
       if (result.error.category === "email_not_confirmed") {
-        // Automatically offer OTP entry
-        setIsEnteringOtp(true);
+        // Automatically resend a fresh 6-digit code and open OTP entry with accurate cooldown
+        await openUnconfirmedOtpFlow(cleanEmail);
       }
+    }
+  };
+
+  const handleVerifyMfa = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanCode = mfaCode.trim();
+    if (!/^\d{6}$/.test(cleanCode)) {
+      setMfaError("Enter the 6-digit code from your authenticator app.");
+      return;
+    }
+    setIsVerifyingMfa(true);
+    setMfaError(null);
+    try {
+      const supabase = createClient();
+      const { data: factorsData, error: listErr } = await supabase.auth.mfa.listFactors();
+      if (listErr) throw listErr;
+      const totpFactor = (factorsData?.totp || []).find((f) => f.status === "verified");
+      if (!totpFactor) {
+        throw new Error("No verified authenticator factor found.");
+      }
+      const { error: verifyErr } = await supabase.auth.mfa.challengeAndVerify({
+        factorId: totpFactor.id,
+        code: cleanCode,
+      });
+      if (verifyErr) throw verifyErr;
+
+      router.push(mfaNextPath);
+      router.refresh();
+    } catch (err: any) {
+      setMfaError(err?.message || "Invalid authenticator code. Please try again.");
+    } finally {
+      setIsVerifyingMfa(false);
     }
   };
 
@@ -153,6 +232,60 @@ export function LoginForm({ message }: { message?: string }) {
     setIsEnteringOtp(false);
   };
 
+  // If account requires TOTP 2FA (AAL2) verification
+  if (isEnteringMfa) {
+    return (
+      <form onSubmit={handleVerifyMfa} className="flex flex-col gap-5">
+        <div className="p-5 rounded-2xl bg-blue-50/80 border border-blue-200/80 flex items-start gap-3">
+          <ShieldCheck className="w-6 h-6 text-blue-600 shrink-0 mt-0.5" />
+          <div>
+            <h3 className="text-base font-black text-slate-900">Two-Factor Authentication</h3>
+            <p className="text-xs font-medium text-slate-600 mt-1">
+              Enter the 6-digit code from your authenticator app to finish signing in.
+            </p>
+          </div>
+        </div>
+
+        <input
+          type="text"
+          inputMode="numeric"
+          autoFocus
+          maxLength={6}
+          value={mfaCode}
+          onChange={(e) => setMfaCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+          placeholder="000000"
+          className="w-full px-5 py-4 rounded-2xl bg-slate-50 border border-slate-200 text-center text-2xl font-mono font-black tracking-[0.45em] text-slate-900 focus:bg-white focus:border-blue-600 outline-none"
+        />
+
+        {mfaError && (
+          <p className="text-xs font-bold text-rose-600 text-center">{mfaError}</p>
+        )}
+
+        <button
+          type="submit"
+          disabled={isVerifyingMfa || mfaCode.length !== 6}
+          className="w-full py-4 px-6 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white font-black text-sm shadow-lg shadow-blue-500/20 transition-all disabled:opacity-50"
+        >
+          {isVerifyingMfa ? "Verifying..." : "Verify & Continue"}
+        </button>
+
+        <button
+          type="button"
+          onClick={async () => {
+            const supabase = createClient();
+            await supabase.auth.signOut().catch(() => {});
+            setIsEnteringMfa(false);
+            setMfaCode("");
+            setMfaError(null);
+          }}
+          className="text-xs font-bold text-slate-500 hover:text-slate-800 text-center"
+        >
+          Cancel and sign in with another account
+        </button>
+      </form>
+    );
+  }
+
   // If user triggered OTP verification mode for unconfirmed email
   if (isEnteringOtp && (enteredEmail.trim() || authError?.email?.trim())) {
     const targetEmail = enteredEmail.trim() || authError?.email?.trim() || "";
@@ -167,11 +300,14 @@ export function LoginForm({ message }: { message?: string }) {
               <span className="font-bold text-slate-800 break-all">{targetEmail}</span> to complete sign-in.
             </>
           }
+          initialCooldown={otpCooldown}
+          initialInfoMessage={otpInfoMessage}
           onVerify={handleVerifyOtp}
           onResend={handleResendOtp}
           onChangeEmail={() => {
             setIsEnteringOtp(false);
             setAuthError(null);
+            setOtpInfoMessage(null);
           }}
         />
       </div>
@@ -271,7 +407,11 @@ export function LoginForm({ message }: { message?: string }) {
               <div className="pt-1 flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => setIsEnteringOtp(true)}
+                  onClick={() =>
+                    openUnconfirmedOtpFlow(
+                      enteredEmail.trim().toLowerCase() || authError?.email?.trim().toLowerCase() || ""
+                    )
+                  }
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-600 text-white text-xs font-bold hover:bg-blue-700 shadow-xs transition-all cursor-pointer"
                 >
                   <ShieldCheck className="w-3.5 h-3.5" />

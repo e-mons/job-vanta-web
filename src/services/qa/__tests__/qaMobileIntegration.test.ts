@@ -197,7 +197,9 @@ async function runMobileIntegrationTests() {
   console.log("=========================================\n");
 }
 
-runMobileIntegrationTests().catch((err) => {
-  console.error("Test Suite Failed:", err);
-  process.exit(1);
+import { describe, it } from "vitest";
+describe("Phase 8: QA Mobile Integration", () => {
+  it("passes all mobile integration assertions", async () => {
+    await runMobileIntegrationTests();
+  });
 });
