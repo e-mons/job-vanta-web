@@ -30,7 +30,7 @@ export async function GET() {
       );
     }
 
-    const [{ data: prefs }, { count: activeDevicesCount }, { data: latestResume }] = await Promise.all([
+    const [{ data: prefs }, { data: activeDeviceRows }, { data: latestResume }] = await Promise.all([
       supabase
         .from("job_alert_preferences")
         .select("*")
@@ -38,9 +38,10 @@ export async function GET() {
         .maybeSingle(),
       supabase
         .from("user_push_tokens")
-        .select("id", { count: "exact", head: true })
+        .select("id, platform, device_name, last_used_at")
         .eq("user_id", user.id)
-        .eq("is_active", true),
+        .eq("is_active", true)
+        .order("last_used_at", { ascending: false }),
       supabase
         .from("resumes")
         .select("id, title, content")
@@ -51,6 +52,14 @@ export async function GET() {
         .maybeSingle(),
     ]);
 
+    const connectedDevices = (activeDeviceRows || []).map((row: any) => ({
+      id: row.id,
+      platform: row.platform === "ios" ? "ios" : "android",
+      deviceName: row.device_name || (row.platform === "ios" ? "iOS Device" : "Android Device"),
+      lastUsedAt: row.last_used_at || null,
+    }));
+    const activeDevicesCount = connectedDevices.length;
+
     const resumeProfile = latestResume ? extractResumeProfile(latestResume) : null;
     const legacyMetaNotifs = (user.user_metadata as any)?.notifications || {};
 
@@ -58,7 +67,8 @@ export async function GET() {
       return NextResponse.json({
         success: true,
         isDefault: false,
-        activeDevicesCount: activeDevicesCount || 0,
+        activeDevicesCount,
+        connectedDevices,
         emailDigestConfigured: isEmailDigestConfigured(),
         preferences: {
           ...prefs,
@@ -104,7 +114,8 @@ export async function GET() {
     return NextResponse.json({
       success: true,
       isDefault: true,
-      activeDevicesCount: activeDevicesCount || 0,
+      activeDevicesCount,
+      connectedDevices,
       emailDigestConfigured: isEmailDigestConfigured(),
       preferences: defaultPreferences,
       resumeSuggestions: {

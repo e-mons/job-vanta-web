@@ -30,6 +30,7 @@ import {
   Smartphone,
   RefreshCw,
   Loader2,
+  Info,
 } from "lucide-react";
 import { toast } from "sonner";
 import DashboardLayout from "@/components/layouts/DashboardLayout";
@@ -54,6 +55,13 @@ interface JobAlertPreferences {
   quiet_hours_start: string | null;
   quiet_hours_end: string | null;
   timezone: string;
+}
+
+interface ConnectedDevice {
+  id: string;
+  platform: "ios" | "android";
+  deviceName: string;
+  lastUsedAt: string | null;
 }
 
 const SCORE_PRESETS = [70, 75, 80, 85, 90];
@@ -170,8 +178,12 @@ function NotificationsContent() {
   const [savingPrefs, setSavingPrefs] = useState(false);
   const [sendingTest, setSendingTest] = useState(false);
   const [sendingTestEmail, setSendingTestEmail] = useState(false);
+  const [sendingTestInApp, setSendingTestInApp] = useState(false);
+  const [refreshingDevices, setRefreshingDevices] = useState(false);
+  const [showConnectModal, setShowConnectModal] = useState(false);
   const [emailConfigured, setEmailConfigured] = useState(false);
   const [activeDevicesCount, setActiveDevicesCount] = useState(0);
+  const [connectedDevices, setConnectedDevices] = useState<ConnectedDevice[]>([]);
   const [quietHoursEnabled, setQuietHoursEnabled] = useState(true);
   const [resumeSuggestions, setResumeSuggestions] = useState<{
     roles: string[];
@@ -221,6 +233,7 @@ function NotificationsContent() {
         });
         setQuietHoursEnabled(Boolean(loaded.quiet_hours_start && loaded.quiet_hours_end));
         setActiveDevicesCount(data.activeDevicesCount || 0);
+        setConnectedDevices(Array.isArray(data.connectedDevices) ? data.connectedDevices : []);
         setEmailConfigured(Boolean(data.emailDigestConfigured));
         setResumeSuggestions(data.resumeSuggestions || { roles: [], keywords: [], location: "" });
       }
@@ -235,6 +248,45 @@ function NotificationsContent() {
     syncFromServer({ force: true });
     loadPreferences();
   }, [syncFromServer, loadPreferences]);
+
+  useEffect(() => {
+    if (!showConnectModal) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setShowConnectModal(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [showConnectModal]);
+
+  const handleRefreshDeviceStatus = async () => {
+    setRefreshingDevices(true);
+    try {
+      const res = await fetch("/api/notifications/preferences");
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) {
+        throw new Error(data?.error || "Could not check device connection status.");
+      }
+      const nextCount = Number(data.activeDevicesCount || 0);
+      setActiveDevicesCount(nextCount);
+      setConnectedDevices(Array.isArray(data.connectedDevices) ? data.connectedDevices : []);
+      setEmailConfigured(Boolean(data.emailDigestConfigured));
+
+      if (nextCount > 0) {
+        setShowConnectModal(false);
+        toast.success(
+          `${nextCount} mobile device${nextCount > 1 ? "s" : ""} connected! You can now send a test push.`
+        );
+      } else {
+        toast.info(
+          "No mobile device detected yet. Open JobVanta on iOS or Android and enable push in Alert Settings."
+        );
+      }
+    } catch (err: any) {
+      toast.error(err?.message || "Could not refresh device status");
+    } finally {
+      setRefreshingDevices(false);
+    }
+  };
 
   const addTag = (
     field: "target_roles" | "target_keywords" | "preferred_locations",
@@ -289,13 +341,32 @@ function NotificationsContent() {
   };
 
   const handleSendTestPush = async () => {
+    if (activeDevicesCount === 0) {
+      setShowConnectModal(true);
+      return;
+    }
     setSendingTest(true);
     try {
-      const res = await fetch("/api/notifications/test", { method: "POST" });
+      const res = await fetch("/api/notifications/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ channel: "push" }),
+      });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.success) {
+        if (data?.reason === "no_active_device_tokens") {
+          setActiveDevicesCount(0);
+          setConnectedDevices([]);
+          setShowConnectModal(true);
+          toast.info(
+            data?.error ||
+              "No mobile device is connected yet. Enable notifications in the JobVanta mobile app first."
+          );
+          return;
+        }
         throw new Error(
-          data?.error || "No active mobile device registered yet. Open JobVanta on iOS/Android to enable push."
+          data?.error ||
+            "No mobile device is connected yet. Open JobVanta on iOS/Android and enable push first."
         );
       }
       toast.success(data.message || "Test push sent to your registered mobile device!");
@@ -304,6 +375,33 @@ function NotificationsContent() {
       toast.error(err?.message || "Could not send test push notification");
     } finally {
       setSendingTest(false);
+    }
+  };
+
+  const handleSendTestInApp = async () => {
+    setSendingTestInApp(true);
+    try {
+      const res = await fetch("/api/notifications/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ channel: "in_app" }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) {
+        throw new Error(data?.error || "Could not send test in-app alert.");
+      }
+      await syncFromServer({ force: true });
+      setShowConnectModal(false);
+      toast.success(data.message || "Test in-app alert delivered! Open the Alerts Feed tab to view it.", {
+        action: {
+          label: "View Feed",
+          onClick: () => setMainTab("feed"),
+        },
+      });
+    } catch (err: any) {
+      toast.error(err?.message || "Could not send test in-app alert");
+    } finally {
+      setSendingTestInApp(false);
     }
   };
 
@@ -360,10 +458,11 @@ function NotificationsContent() {
               )}
             </div>
             <h1 className="text-3xl sm:text-4xl font-black text-slate-900 tracking-tight">
-              Notifi<span className="text-blue-600">cations</span> &amp; Job Alerts
+              Notifi<span className="text-blue-600 mr-1.5">cations</span>
+              <span>&amp; Job Alerts</span>
             </h1>
             <p className="text-slate-500 font-medium text-sm sm:text-base mt-1">
-              Cloud-synced activity alerts and personalised mobile push match preferences.
+              Cloud-synced activity alerts, email digests, and personalised mobile push preferences.
             </p>
           </div>
 
@@ -380,6 +479,17 @@ function NotificationsContent() {
             >
               <BellRing className="w-4 h-4" />
               Alerts Feed
+              {unreadCount > 0 && (
+                <span
+                  className={`px-1.5 py-0.5 rounded-full text-[10px] font-black ${
+                    mainTab === "feed"
+                      ? "bg-white/20 text-white"
+                      : "bg-red-500 text-white"
+                  }`}
+                >
+                  {unreadCount}
+                </span>
+              )}
             </button>
             <button
               type="button"
@@ -539,7 +649,9 @@ function NotificationsContent() {
                               >
                                 {notif.metadata?.notificationType === "interview_reminder"
                                   ? "Interview"
-                                  : config.label}
+                                  : notif.metadata?.notificationType === "test"
+                                    ? "Test Alert"
+                                    : config.label}
                               </span>
                               {notif.source === "cloud" && (
                                 <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-indigo-50 text-indigo-700 border border-indigo-200">
@@ -600,13 +712,13 @@ function NotificationsContent() {
             <div className="space-y-6">
               {/* Mobile Device Push Status Banner */}
               <div
-                className={`rounded-3xl p-5 border flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
+                className={`rounded-3xl p-5 border flex flex-col lg:flex-row lg:items-center justify-between gap-4 ${
                   activeDevicesCount > 0
                     ? "bg-emerald-50/70 border-emerald-200"
                     : "bg-indigo-50/70 border-indigo-200"
                 }`}
               >
-                <div className="flex items-start sm:items-center gap-3.5">
+                <div className="flex items-start gap-3.5 min-w-0">
                   <div
                     className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 ${
                       activeDevicesCount > 0
@@ -616,17 +728,41 @@ function NotificationsContent() {
                   >
                     <Smartphone className="w-5 h-5" />
                   </div>
-                  <div>
-                    <p className="text-sm font-black text-slate-900">
-                      {activeDevicesCount > 0
-                        ? `${activeDevicesCount} Mobile Device${activeDevicesCount > 1 ? "s" : ""} Connected for Native Push`
-                        : "No Mobile Push Device Registered Yet"}
-                    </p>
-                    <p className="text-xs text-slate-600 font-medium mt-0.5">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <p className="text-sm font-black text-slate-900">
+                        {activeDevicesCount > 0
+                          ? `${activeDevicesCount} Mobile Device${activeDevicesCount > 1 ? "s" : ""} Connected for Push`
+                          : "No Mobile Device Connected Yet"}
+                      </p>
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider ${
+                          activeDevicesCount > 0
+                            ? "bg-emerald-100 text-emerald-800 border border-emerald-200"
+                            : "bg-white text-indigo-700 border border-indigo-200"
+                        }`}
+                      >
+                        {activeDevicesCount > 0 ? "Mobile Push Live" : "Web & Email Active"}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-600 font-medium mt-1 leading-relaxed">
                       {activeDevicesCount > 0
                         ? "Changes saved here sync instantaneously with your iOS & Android JobVanta apps."
-                        : "Save your match preferences now; open the JobVanta iOS or Android app to activate instant mobile push delivery."}
+                        : "Email alerts and your Web Alerts Feed work right now. To also get instant phone push notifications, enable push in the JobVanta iOS or Android app."}
                     </p>
+                    {activeDevicesCount > 0 && connectedDevices.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 mt-2">
+                        {connectedDevices.slice(0, 4).map((device) => (
+                          <span
+                            key={device.id}
+                            className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-white/90 border border-emerald-200 text-[11px] font-bold text-emerald-800"
+                          >
+                            <CheckCircle2 className="w-3 h-3 text-emerald-600" />
+                            {device.platform === "ios" ? "iOS" : "Android"} · {device.deviceName}
+                          </span>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -647,57 +783,96 @@ function NotificationsContent() {
 
                   <button
                     type="button"
-                    onClick={handleSendTestPush}
-                    disabled={sendingTest}
-                    className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-white hover:bg-indigo-50 border border-indigo-200 text-indigo-700 text-xs font-black shrink-0 shadow-xs transition-colors cursor-pointer disabled:opacity-50"
+                    onClick={handleSendTestInApp}
+                    disabled={sendingTestInApp}
+                    className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-white hover:bg-blue-50 border border-slate-200 hover:border-blue-200 text-slate-700 hover:text-blue-700 text-xs font-black shrink-0 shadow-xs transition-colors cursor-pointer disabled:opacity-50"
                   >
-                    {sendingTest ? (
+                    {sendingTestInApp ? (
                       <Loader2 className="w-4 h-4 animate-spin" />
                     ) : (
-                      <Send className="w-3.5 h-3.5" />
+                      <BellRing className="w-3.5 h-3.5" />
                     )}
-                    Send Test Push to Mobile
+                    Test In-App Alert
                   </button>
+
+                  {activeDevicesCount > 0 ? (
+                    <button
+                      type="button"
+                      onClick={handleSendTestPush}
+                      disabled={sendingTest}
+                      className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-white hover:bg-emerald-50 border border-emerald-300 text-emerald-700 text-xs font-black shrink-0 shadow-xs transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      {sendingTest ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <Send className="w-3.5 h-3.5" />
+                      )}
+                      Send Test Push to Mobile
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setShowConnectModal(true)}
+                      className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-white hover:bg-indigo-50 border border-indigo-200 text-indigo-700 text-xs font-black shrink-0 shadow-xs transition-colors cursor-pointer"
+                    >
+                      <Smartphone className="w-3.5 h-3.5" />
+                      Connect Mobile Device
+                    </button>
+                  )}
                 </div>
               </div>
 
               {/* Alert Categories */}
               <div className="bg-white rounded-3xl border border-slate-200/80 p-6 sm:p-7 space-y-4">
-                <h2 className="text-base font-black text-slate-900">Alert Categories</h2>
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <h2 className="text-base font-black text-slate-900">Alert Categories</h2>
+                  {activeDevicesCount === 0 && (
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-indigo-700 bg-indigo-50 border border-indigo-100 px-3 py-1 rounded-full self-start sm:self-auto">
+                      <Info className="w-3.5 h-3.5 shrink-0" />
+                      Mobile push settings save now &amp; activate once a phone is connected
+                    </span>
+                  )}
+                </div>
 
                 {[
                   {
                     key: "push_enabled" as const,
                     title: "Master Push Notifications",
-                    desc: "Turn all JobVanta push alerts on or off across your devices",
+                    desc: "Turn all JobVanta mobile push alerts on or off across your connected devices",
+                    channelLabel: activeDevicesCount > 0 ? "Mobile Push" : "Mobile Push · Pending Device",
                     master: true,
                   },
                   {
                     key: "job_matches_enabled" as const,
                     title: "Personalised Job Matches",
                     desc: "New verified roles scoring above your AI compatibility threshold",
+                    channelLabel: "In-App & Push",
                   },
                   {
                     key: "application_updates_enabled" as const,
                     title: "Application Status Updates (Email & Push)",
                     desc: "Instant email & push updates when JobVanta starts, submits, pauses for missing details, or fails an application",
+                    channelLabel: "Email, In-App & Push",
                     independent: true,
                   },
                   {
                     key: "interview_reminders_enabled" as const,
                     title: "Interview Prep Reminders",
                     desc: "Automated 24h Prepare Me and 2h 5-Min Refresh alerts before scheduled interviews",
+                    channelLabel: "In-App & Push",
                   },
                   {
                     key: "email_digest_enabled" as const,
                     title: "Email Job Match & Interview Digests",
                     desc: "Receive curated high-fit job matches and interview reminders by email (even without a mobile device)",
+                    channelLabel: "Email",
                     independent: true,
                   },
                   {
                     key: "marketing_emails_enabled" as const,
                     title: "Product Updates & Career Tips",
                     desc: "Occasional emails about new JobVanta features and career playbooks",
+                    channelLabel: "Email",
                     independent: true,
                   },
                 ].map((item) => {
@@ -710,7 +885,12 @@ function NotificationsContent() {
                       }`}
                     >
                       <div className="pr-4">
-                        <p className="text-sm font-extrabold text-slate-900">{item.title}</p>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <p className="text-sm font-extrabold text-slate-900">{item.title}</p>
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-white border border-slate-200 text-slate-500">
+                            {item.channelLabel}
+                          </span>
+                        </div>
                         <p className="text-xs text-slate-500 font-medium mt-0.5">{item.desc}</p>
                       </div>
                       <label className="relative inline-flex items-center cursor-pointer shrink-0">
@@ -1094,6 +1274,128 @@ function NotificationsContent() {
           )
         )}
       </div>
+
+      {/* Connect Mobile Device Modal */}
+      <AnimatePresence>
+        {showConnectModal && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => setShowConnectModal(false)}
+            className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4"
+          >
+            <motion.div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="connect-mobile-modal-title"
+              initial={{ opacity: 0, scale: 0.96, y: 12 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 12 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-lg bg-white rounded-3xl border border-slate-200 shadow-2xl overflow-hidden"
+            >
+              <div className="p-6 border-b border-slate-100 flex items-start justify-between gap-4">
+                <div className="flex items-center gap-3">
+                  <div className="w-11 h-11 rounded-2xl bg-indigo-100 text-indigo-700 flex items-center justify-center shrink-0">
+                    <Smartphone className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h2
+                      id="connect-mobile-modal-title"
+                      className="text-lg font-black text-slate-900"
+                    >
+                      Connect a Mobile Device for Push
+                    </h2>
+                    <p className="text-xs font-medium text-slate-500 mt-0.5">
+                      Receive instant job match &amp; interview alerts on iOS or Android.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowConnectModal(false)}
+                  aria-label="Close modal"
+                  className="w-8 h-8 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-500 hover:text-slate-800 flex items-center justify-center cursor-pointer transition-colors"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-6 space-y-4">
+                <ol className="space-y-3">
+                  {[
+                    {
+                      step: "1",
+                      title: "Open JobVanta on a physical iPhone or Android device",
+                      desc: "Sign in with the same JobVanta account you are using on the web (simulators/emulators cannot receive push alerts).",
+                    },
+                    {
+                      step: "2",
+                      title: "Enable Push Notifications in Mobile Alert Settings",
+                      desc: "Inside the mobile app, go to Notifications → Alert Settings, tap Enable Push Notifications, and allow OS notifications when prompted.",
+                    },
+                    {
+                      step: "3",
+                      title: "Refresh your status right here",
+                      desc: "Once enabled on your phone, click Refresh Device Status below to unlock Send Test Push to Mobile.",
+                    },
+                  ].map((item) => (
+                    <li
+                      key={item.step}
+                      className="flex items-start gap-3 p-3.5 rounded-2xl bg-slate-50 border border-slate-100"
+                    >
+                      <span className="w-6 h-6 rounded-full bg-indigo-600 text-white text-xs font-black flex items-center justify-center shrink-0 mt-0.5">
+                        {item.step}
+                      </span>
+                      <div>
+                        <p className="text-xs font-black text-slate-900">{item.title}</p>
+                        <p className="text-xs font-medium text-slate-500 mt-0.5 leading-relaxed">
+                          {item.desc}
+                        </p>
+                      </div>
+                    </li>
+                  ))}
+                </ol>
+
+                <div className="rounded-2xl bg-blue-50/70 border border-blue-100 p-3.5 flex items-start gap-2.5">
+                  <Info className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
+                  <p className="text-xs font-medium text-blue-900 leading-relaxed">
+                    <strong>Using desktop only?</strong> Email alerts and your cloud-synced Alerts
+                    Feed already work without connecting a phone.
+                  </p>
+                </div>
+              </div>
+
+              <div className="px-6 py-4 bg-slate-50 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={handleSendTestInApp}
+                  disabled={sendingTestInApp}
+                  className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-white hover:bg-blue-50 border border-slate-200 text-slate-700 hover:text-blue-700 text-xs font-black transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  {sendingTestInApp ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <BellRing className="w-3.5 h-3.5" />
+                  )}
+                  Test In-App Alert Instead
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleRefreshDeviceStatus}
+                  disabled={refreshingDevices}
+                  className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black shadow-xs transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${refreshingDevices ? "animate-spin" : ""}`} />
+                  Refresh Device Status
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </DashboardLayout>
   );
 }

@@ -1,9 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   isValidExpoPushToken,
   isValidIanaTimezone,
   isWithinQuietHours,
+  recordInAppNotification,
   sanitizeNotificationDeepLink,
+  sendPushToUser,
 } from "../expoPush";
 import {
   buildInterviewReminderEmail,
@@ -147,5 +149,170 @@ describe("Audit #20 (F24): Notifications, Deep Links, Quiet Hours & Email Digest
         }
       )
     ).toBe(false);
+  });
+
+  it("records cloud-synced in-app notifications safely and sanitizes deep links", async () => {
+    const insertedRows: any[] = [];
+    const mockAdmin = {
+      from: (table: string) => {
+        if (table === "push_notification_logs") {
+          return {
+            insert: (row: any) => {
+              insertedRows.push(row);
+              return {
+                select: () => ({
+                  maybeSingle: async () => ({ data: { id: "log-uuid-123" }, error: null }),
+                }),
+              };
+            },
+          };
+        }
+        throw new Error(`Unexpected table: ${table}`);
+      },
+    };
+
+    const res = await recordInAppNotification(mockAdmin, {
+      userId: "user-abc",
+      notificationType: "test",
+      title: "JobVanta In-App Alerts Are Live",
+      body: "Alerts Feed test body",
+      deepLink: "https://evil.example/redirect",
+      data: { isTest: true },
+    });
+
+    expect(res).toEqual({ recorded: true, id: "log-uuid-123", error: undefined });
+    expect(insertedRows).toHaveLength(1);
+    expect(insertedRows[0]).toMatchObject({
+      user_id: "user-abc",
+      notification_type: "test",
+      status: "in_app",
+      deep_link: "/dashboard/notifications",
+      payload: expect.objectContaining({
+        isTest: true,
+        deliveryChannel: "in_app",
+      }),
+    });
+  });
+
+  it("handles in-app fallback vs strict push test when zero mobile devices are registered", async () => {
+    const insertedRows: any[] = [];
+    const mockAdmin = {
+      from: (table: string) => {
+        if (table === "user_push_tokens") {
+          return {
+            select: () => ({
+              eq: () => ({
+                eq: async () => ({ data: [], error: null }),
+              }),
+            }),
+          };
+        }
+        if (table === "push_notification_logs") {
+          return {
+            insert: async (row: any) => {
+              insertedRows.push(row);
+              return { error: null };
+            },
+          };
+        }
+        throw new Error(`Unexpected table: ${table}`);
+      },
+    };
+
+    // Strict mobile push test does not write an in_app row
+    const strictPushRes = await sendPushToUser(mockAdmin, {
+      userId: "user-1",
+      notificationType: "test",
+      title: "Test Push",
+      body: "Body",
+      bypassPreferences: true,
+      recordInAppWhenNoDevice: false,
+    });
+    expect(strictPushRes.skipped).toBe(true);
+    expect(strictPushRes.reason).toBe("no_active_device_tokens");
+    expect(insertedRows).toHaveLength(0);
+
+    // Non-test alert with fallback records an in_app row for web inbox
+    const fallbackRes = await sendPushToUser(mockAdmin, {
+      userId: "user-1",
+      notificationType: "job_match",
+      title: "95% Match Found",
+      body: "Staff Engineer at Acme",
+      deepLink: "/jobs/job-99",
+      bypassPreferences: true,
+      recordInAppWhenNoDevice: true,
+    });
+    expect(fallbackRes.inAppRecorded).toBe(true);
+    expect(fallbackRes.skipped).toBe(false);
+    expect(fallbackRes.reason).toBe("no_active_device_tokens");
+    expect(insertedRows).toHaveLength(1);
+    expect(insertedRows[0].status).toBe("in_app");
+  });
+
+  it("surfaces clear diagnostics for Expo InvalidCredentials and HTTP 401 auth errors", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+
+    const makeActiveTokenAdmin = () => ({
+      from: (table: string) => {
+        if (table === "user_push_tokens") {
+          return {
+            select: () => ({
+              eq: () => ({
+                eq: async () => ({
+                  data: [{ id: "tok-1", expo_push_token: "ExponentPushToken[valid123]", platform: "android" }],
+                  error: null,
+                }),
+              }),
+            }),
+          };
+        }
+        if (table === "push_notification_logs") {
+          return {
+            insert: async () => ({ error: null }),
+          };
+        }
+        throw new Error(`Unexpected table: ${table}`);
+      },
+    });
+
+    // 1. InvalidCredentials ticket error (missing FCM v1 or APNs key in EAS)
+    fetchSpy.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          data: [{ status: "error", message: "InvalidCredentials", details: { error: "InvalidCredentials" } }],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    );
+    const invalidCredRes = await sendPushToUser(makeActiveTokenAdmin(), {
+      userId: "user-1",
+      notificationType: "test",
+      title: "Test",
+      body: "Body",
+      bypassPreferences: true,
+    });
+    expect(invalidCredRes.sent).toBe(0);
+    expect(invalidCredRes.failed).toBe(1);
+    expect(invalidCredRes.reason).toContain("Android FCM v1 or iOS APNs");
+
+    // 2. HTTP 401 when Expo Enhanced Push Security requires EXPO_ACCESS_TOKEN
+    fetchSpy.mockResolvedValueOnce(
+      new Response(JSON.stringify({ errors: [{ message: "Unauthorized" }] }), {
+        status: 401,
+        headers: { "Content-Type": "application/json" },
+      })
+    );
+    const unauthRes = await sendPushToUser(makeActiveTokenAdmin(), {
+      userId: "user-1",
+      notificationType: "test",
+      title: "Test",
+      body: "Body",
+      bypassPreferences: true,
+    });
+    expect(unauthRes.sent).toBe(0);
+    expect(unauthRes.failed).toBe(1);
+    expect(unauthRes.reason).toContain("EXPO_ACCESS_TOKEN");
+
+    fetchSpy.mockRestore();
   });
 });

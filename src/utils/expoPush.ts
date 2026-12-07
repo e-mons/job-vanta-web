@@ -189,9 +189,20 @@ export async function sendExpoPushBatch(messages: ExpoPushPayload[]): Promise<{
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) {
+        const rawErr = json?.errors?.[0]?.message || `Expo Push API HTTP ${res.status}`;
+        if (res.status === 401) {
+          console.error(
+            "[ExpoPush] HTTP 401 from Expo Push API. Enhanced Push Security may be enabled — configure EXPO_ACCESS_TOKEN in your web server environment."
+          );
+          return {
+            tickets: allTickets,
+            error:
+              "Push service authentication failed (EXPO_ACCESS_TOKEN missing or invalid on server).",
+          };
+        }
         return {
           tickets: allTickets,
-          error: json?.errors?.[0]?.message || `Expo Push API HTTP ${res.status}`,
+          error: rawErr,
         };
       }
       if (Array.isArray(json?.data)) {
@@ -223,8 +234,8 @@ async function insertNotificationLog(
     errorMessage?: string | null;
     sentAt?: string | null;
   }
-): Promise<boolean> {
-  const { error } = await supabaseAdmin.from("push_notification_logs").insert({
+): Promise<{ ok: boolean; id?: string; error?: string }> {
+  const insertOp = supabaseAdmin.from("push_notification_logs").insert({
     user_id: entry.userId,
     notification_type: entry.notificationType,
     dedupe_key: entry.dedupeKey,
@@ -238,13 +249,57 @@ async function insertNotificationLog(
     sent_at: entry.sentAt ?? null,
   });
 
+  const { data, error } =
+    typeof insertOp?.select === "function"
+      ? await insertOp.select("id").maybeSingle()
+      : await insertOp;
+
   if (error) {
     if (!String(error.message || "").includes("duplicate")) {
       console.warn("[ExpoPush] Audit log insert warning:", error.message);
     }
-    return false;
+    return { ok: false, error: error.message };
   }
-  return true;
+  return { ok: true, id: data?.id ? String(data.id) : undefined };
+}
+
+export interface RecordInAppNotificationParams {
+  userId: string;
+  notificationType: PushNotificationType;
+  title: string;
+  body: string;
+  deepLink?: string;
+  dedupeKey?: string | null;
+  data?: Record<string, any>;
+}
+
+/**
+ * Persists a cloud-synced `in_app` notification directly into `push_notification_logs`
+ * so Web & Mobile Alerts Feeds receive it immediately even without a registered mobile device.
+ */
+export async function recordInAppNotification(
+  supabaseAdmin: any,
+  params: RecordInAppNotificationParams
+): Promise<{ recorded: boolean; id?: string; error?: string }> {
+  const safeDeepLink = sanitizeNotificationDeepLink(params.deepLink) || "/dashboard/notifications";
+  const channelId = getChannelIdForType(params.notificationType);
+  const res = await insertNotificationLog(supabaseAdmin, {
+    userId: params.userId,
+    notificationType: params.notificationType,
+    dedupeKey: params.dedupeKey ?? null,
+    title: params.title,
+    body: params.body,
+    deepLink: safeDeepLink,
+    payload: {
+      ...(params.data || {}),
+      channelId,
+      deliveryChannel: "in_app",
+      ...(params.dedupeKey ? { dedupeKey: params.dedupeKey } : {}),
+    },
+    status: "in_app",
+    sentAt: new Date().toISOString(),
+  });
+  return { recorded: res.ok, id: res.id, error: res.error };
 }
 
 /**
@@ -320,7 +375,7 @@ export async function sendPushToUser(
   // If category is enabled but push is paused/disabled, still record in-app cloud inbox for Web users if requested
   if (!pushAllowed) {
     if (recordInAppWhenNoDevice && pushSkipReason === "push_disabled") {
-      const recorded = await insertNotificationLog(supabaseAdmin, {
+      const logResult = await insertNotificationLog(supabaseAdmin, {
         userId,
         notificationType,
         dedupeKey,
@@ -334,8 +389,8 @@ export async function sendPushToUser(
       return {
         sent: 0,
         failed: 0,
-        inAppRecorded: recorded,
-        skipped: !recorded,
+        inAppRecorded: logResult.ok,
+        skipped: !logResult.ok,
         reason: pushSkipReason,
         ticketIds: [],
       };
@@ -358,7 +413,7 @@ export async function sendPushToUser(
   const validTokens = (tokenRows || []).filter((r: any) => isValidExpoPushToken(r.expo_push_token));
   if (validTokens.length === 0) {
     if (recordInAppWhenNoDevice) {
-      const recorded = await insertNotificationLog(supabaseAdmin, {
+      const logResult = await insertNotificationLog(supabaseAdmin, {
         userId,
         notificationType,
         dedupeKey,
@@ -372,8 +427,8 @@ export async function sendPushToUser(
       return {
         sent: 0,
         failed: 0,
-        inAppRecorded: recorded,
-        skipped: !recorded,
+        inAppRecorded: logResult.ok,
+        skipped: !logResult.ok,
         reason: "no_active_device_tokens",
         ticketIds: [],
       };
@@ -412,7 +467,14 @@ export async function sendPushToUser(
     } else {
       failed++;
       const errCode = ticket?.details?.error;
-      const errMsg = ticket?.message || errCode || "Unknown Expo push ticket error";
+      let errMsg = ticket?.message || errCode || "Unknown Expo push ticket error";
+      if (errCode === "InvalidCredentials") {
+        console.error(
+          "[ExpoPush] InvalidCredentials from Expo Push API — verify Android FCM v1 Service Account Key and iOS APNs Push Key in EAS credentials for @jobvanta_user/jobvanta."
+        );
+        errMsg =
+          "Push delivery credentials (Android FCM v1 or iOS APNs) are missing or invalid in Expo EAS settings.";
+      }
       if (!firstErrorMessage) firstErrorMessage = errMsg;
       if (errCode === "DeviceNotRegistered" && validTokens[idx]?.id) {
         deadTokenIds.push(validTokens[idx].id);
