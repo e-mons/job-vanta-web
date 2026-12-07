@@ -124,16 +124,16 @@ CORE PREPARATION GUIDELINES & CONSTRAINTS
      * Provide "clarificationPrompt" (e.g. "Have you worked with Kubernetes in production or self-taught environments?")
      * Provide suggested answer strategies acknowledging related experience and eagerness to bridge the gap.
 5. **QUESTION QUANTITY & QUALITY**:
-   - Generate between 10 and 16 high-impact questions. Do NOT pad with generic filler.
+   - Generate between 8 and 10 high-impact questions. Do NOT pad with generic filler.
    - Cover a strong mix of: behavioral, technical/functional, situational, resume deep-dive, culture fit, curveball, and compensation/motivation.
 6. **"WHAT THE EMPLOYER REALLY MEANS"**:
-   - For every question, write 1 to 3 clear, plain English sentences explaining what the interviewer is actually probing (e.g., assessing emotional control under stress, checking if you can communicate technical concepts to non-engineers).
+   - For every question, write 1 to 2 clear, plain English sentences explaining what the interviewer is actually probing (e.g., assessing emotional control under stress, checking if you can communicate technical concepts to non-engineers).
 7. **ANSWER ANCHORS**:
-   - Provide 2 to 5 quick bullet points summarizing the core facts the candidate should hit.
+   - Provide 2 to 3 quick bullet points summarizing the core verified facts the candidate should hit.
 8. **THREE-TIER ANSWER VARIATIONS**:
-   - "suggestedQuick": 15–25 seconds spoken (~30–50 words). Punchy, elevator summary.
-   - "suggestedNormal": 40–60 seconds spoken (~100–150 words). Structured STAR conversational answer.
-   - "suggestedDetailed": 75–100 seconds spoken (~200–300 words). Deep-dive with context, methodology, trade-offs, and learnings.
+   - "suggestedQuick": 15–20 seconds spoken (~25–40 words). Punchy, elevator summary.
+   - "suggestedNormal": 35–50 seconds spoken (~75–110 words). Structured STAR conversational answer.
+   - "suggestedDetailed": 60–80 seconds spoken (~130–180 words). Deep-dive with context, methodology, trade-offs, and learnings.
    - If "truthStatus" is "needs_clarification", you may leave suggested answers null or provide general bridging talking points.
 
 ======================================================================

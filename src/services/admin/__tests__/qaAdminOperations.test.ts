@@ -74,7 +74,7 @@ async function runAdminOperationsTests() {
   
   // Approved live models
   const approvedModels = [...APPROVED_GEMINI_MODELS];
-  for (const model of ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.5-pro", "gemini-2.0-flash"]) {
+  for (const model of ["gemini-flash-lite-latest", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.8-flash", "gemini-flash-latest"]) {
     assert(approvedModels.includes(model as any), `Model '${model}' is on approved allowlist`);
   }
 

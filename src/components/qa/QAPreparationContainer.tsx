@@ -142,10 +142,12 @@ export default function QAPreparationContainer({ applicationId }: QAPreparationC
       const { data } = await res.json();
       setWorkspace(data.workspace);
       setStages(data.stages || []);
+      const stageList = Array.isArray(data.stages) ? data.stages : [];
       const resolvedStage =
         data.activeStage ||
-        (data.stages && data.stages.find((s: any) => s.is_active === true)) ||
-        (data.stages && data.stages[data.stages.length - 1]) ||
+        stageList.find((s: any) => s.is_active === true) ||
+        [...stageList].reverse().find((s: any) => s.status === "in_progress" || s.status === "completed") ||
+        stageList[0] ||
         null;
       setActiveStage(resolvedStage);
 

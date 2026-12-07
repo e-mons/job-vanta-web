@@ -5,6 +5,10 @@ import {
   QAAuthorizationError,
   QANotFoundError,
 } from "@/services/qa/qaContextBuilder";
+import {
+  mapApplicationStatusToStageType,
+  resolveActiveQAStage,
+} from "@/services/qa/qaStageMapper";
 
 export async function GET(
   req: NextRequest,
@@ -60,7 +64,8 @@ export async function GET(
       });
     }
 
-    // 3. Fetch Stages & resolve active stage via live `is_active` column (never non-existent `is_current_stage`)
+    // 3. Fetch Stages & resolve active stage deterministically
+    // (requestedStageId -> is_active -> progressed stage -> canonical stage -> first stage)
     const { data: stages } = await supabase
       .from("qa_preparation_stages")
       .select("*")
@@ -68,11 +73,11 @@ export async function GET(
       .order("stage_order", { ascending: true });
 
     const stageList = stages || [];
-    const activeStage =
-      (requestedStageId && stageList.find((s: any) => s.id === requestedStageId)) ||
-      stageList.find((s: any) => s.is_active === true) ||
-      stageList[stageList.length - 1] ||
-      null;
+    const canonicalStageType = mapApplicationStatusToStageType(context.status);
+    const activeStage = resolveActiveQAStage(stageList, {
+      requestedStageId,
+      canonicalStageType,
+    });
 
     // 4. Fetch Questions scoped to activeStage.id so multi-stage rounds never leak across stages
     let questionsQuery = supabase

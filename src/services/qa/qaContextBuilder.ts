@@ -1,5 +1,6 @@
 import { createHash } from "crypto";
 import { createClient } from "@/utils/supabase/server";
+import { normalizeJobMetadata } from "@/utils/jobSearchHelpers";
 import type { ApplicationQAContext } from "@shared/types/qa";
 
 export class QAAuthorizationError extends Error {
@@ -134,11 +135,18 @@ export async function buildApplicationQAContext(
     };
   }
 
-  // 5. Sanitize and structure Job Data
-  const structuredJob: ApplicationQAContext["job"] = {
-    title: String(metadata.title || "Target Role"),
-    company: String(metadata.company || "Hiring Company"),
+  // 5. Sanitize and structure Job Data (auto-heals any inverted location/title metadata)
+  const normalizedJobMeta = normalizeJobMetadata({
+    title: metadata.title ? String(metadata.title) : "Target Role",
+    company: metadata.company ? String(metadata.company) : "Hiring Company",
     location: metadata.location ? String(metadata.location) : null,
+    applyLink: metadata.applyLink ? String(metadata.applyLink) : null,
+  });
+
+  const structuredJob: ApplicationQAContext["job"] = {
+    title: normalizedJobMeta.title,
+    company: normalizedJobMeta.company,
+    location: normalizedJobMeta.location,
     type: metadata.type ? String(metadata.type) : null,
     salary: metadata.salary ? String(metadata.salary) : null,
     description: metadata.description ? String(metadata.description) : null,

@@ -6,6 +6,8 @@ import { isAIKillSwitchError } from "@/utils/systemGuard";
 import { saveCareerStory, structureCareerStoryWithAI } from "@/services/qa/qaStoryBankService";
 import { buildApplicationMemory } from "@/services/qa/applicationMemoryService";
 
+export const maxDuration = 45;
+
 const storiesRateLimiter = createUserRateLimiter(40, 60_000);
 
 const CreateStorySchema = z.object({

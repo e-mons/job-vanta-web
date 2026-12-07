@@ -111,7 +111,7 @@ export async function getOrCreateQAWorkspace(
     throw new Error(`Failed to create QA workspace: ${insertError.message}`);
   }
 
-  // 4. Initialize standard default stages for the new workspace
+  // 4. Initialize standard default stages for the new workspace (stage 1 active by default)
   const defaultStages = [
     {
       workspace_id: newWorkspace.id,
@@ -120,6 +120,7 @@ export async function getOrCreateQAWorkspace(
       stage_order: 1,
       title: "Application & Resume Deep-Dive",
       status: "not_started",
+      is_active: true,
     },
     {
       workspace_id: newWorkspace.id,
@@ -128,6 +129,7 @@ export async function getOrCreateQAWorkspace(
       stage_order: 2,
       title: "Recruiter & Initial Screening",
       status: "not_started",
+      is_active: false,
     },
     {
       workspace_id: newWorkspace.id,
@@ -136,6 +138,7 @@ export async function getOrCreateQAWorkspace(
       stage_order: 3,
       title: "Technical & Role Competency",
       status: "not_started",
+      is_active: false,
     },
     {
       workspace_id: newWorkspace.id,
@@ -144,6 +147,7 @@ export async function getOrCreateQAWorkspace(
       stage_order: 4,
       title: "Hiring Manager & Leadership Round",
       status: "not_started",
+      is_active: false,
     },
   ];
 

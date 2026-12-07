@@ -17,6 +17,8 @@ import {
 import { isAIKillSwitchError } from "@/utils/systemGuard";
 import { createUserRateLimiter } from "@/utils/resumeEditorAi";
 
+export const maxDuration = 60;
+
 const prepareRateLimiter = createUserRateLimiter(10, 15 * 60 * 1000);
 
 const PrepareQASchema = z.object({

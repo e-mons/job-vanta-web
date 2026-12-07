@@ -8,6 +8,8 @@ import { isAIKillSwitchError } from "@/utils/systemGuard";
 import { createUserRateLimiter } from "@/utils/resumeEditorAi";
 import type { QAStageType } from "@shared/types/qa";
 
+export const maxDuration = 60;
+
 const transitionRateLimiter = createUserRateLimiter(12, 15 * 60 * 1000);
 
 const TransitionStageSchema = z.object({

@@ -2,11 +2,15 @@ import { describe, it, expect } from "vitest";
 import {
   JobSearchRequestSchema,
   buildRoleAnchoredFallbackQueries,
+  extractCompanyFromAtsUrl,
   extractExperienceLevelFromListing,
   extractJobTypeFromListing,
   extractLocationFromListing,
   extractSalary,
   isValidAtsJobUrl,
+  looksLikeLocationOrWorkMode,
+  normalizeJobMetadata,
+  parseTitleAndCompany,
 } from "../jobSearchHelpers";
 
 describe("jobSearchHelpers", () => {
@@ -125,5 +129,60 @@ describe("jobSearchHelpers", () => {
         platforms: ["invalid_board"],
       }).success
     ).toBe(false);
+  });
+
+  it("parses Greenhouse <Role> - <Location> titles without inverting title and company", () => {
+    const samsara = parseTitleAndCompany(
+      "Senior Sales Engineer, DACH - Remote - Germany",
+      "greenhouse",
+      "https://job-boards.greenhouse.io/samsara/jobs/8359152"
+    );
+    expect(samsara.title).toBe("Senior Sales Engineer, DACH");
+    expect(samsara.company).toBe("Samsara");
+    expect(samsara.extractedLocation).toBe("Remote - Germany");
+
+    const toast = parseTitleAndCompany(
+      "Staff Software Engineer, Orders Pricing - Remote, United States",
+      "greenhouse",
+      "https://job-boards.greenhouse.io/toast/jobs/8205182"
+    );
+    expect(toast.title).toBe("Staff Software Engineer, Orders Pricing");
+    expect(toast.company).toBe("Toast");
+    expect(toast.extractedLocation).toBe("Remote, United States");
+
+    const dropbox = parseTitleAndCompany(
+      "Principal Software Engineer, Remote - US: All locations | Dropbox Careers",
+      "greenhouse",
+      "https://job-boards.greenhouse.io/dropbox/jobs/8261911"
+    );
+    expect(dropbox.title).toBe("Principal Software Engineer, Remote");
+    expect(dropbox.company).toBe("Dropbox");
+    expect(dropbox.extractedLocation).toBe("US: All locations");
+
+    const standardAt = parseTitleAndCompany(
+      "Job Application for Customer Success Manager at Sapience AI Corporation",
+      "greenhouse",
+      "https://job-boards.greenhouse.io/sapienceaicorporation/jobs/4433900009"
+    );
+    expect(standardAt.title).toBe("Customer Success Manager");
+    expect(standardAt.company).toBe("Sapience AI Corporation");
+  });
+
+  it("heals legacy inverted job metadata using ATS URL company extraction", () => {
+    expect(extractCompanyFromAtsUrl("https://job-boards.greenhouse.io/samsara/jobs/8359152")).toBe("Samsara");
+    expect(looksLikeLocationOrWorkMode("Remote - Germany")).toBe(true);
+    expect(looksLikeLocationOrWorkMode("Senior Sales Engineer, DACH")).toBe(false);
+
+    const healed = normalizeJobMetadata({
+      title: "Remote - Germany",
+      company: "Senior Sales Engineer, DACH",
+      location: "Remote / Hybrid",
+      applyLink: "https://job-boards.greenhouse.io/samsara/jobs/8359152",
+    });
+    expect(healed).toEqual({
+      title: "Senior Sales Engineer, DACH",
+      company: "Samsara",
+      location: "Remote - Germany",
+    });
   });
 });

@@ -423,7 +423,7 @@ async function runProductionAuditTestSuite() {
   // 11. Approved Model Allowlist & Emergency Feature Flag Controls Audit
   console.log("\n--- 11. Model Allowlist & Feature Flag Controls Audit ---");
   for (const model of APPROVED_GEMINI_MODELS) {
-    assert(["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.5-pro", "gemini-2.0-flash"].includes(model), 
+    assert(["gemini-flash-lite-latest", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.8-flash", "gemini-flash-latest"].includes(model), 
       `Approved model '${model}' is strictly verified on allowlist`
     );
   }

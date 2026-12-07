@@ -379,3 +379,273 @@ export function buildRoleAnchoredFallbackQueries(params: {
 
   return { tier1, tier1Relaxed, tier2, tier3 };
 }
+
+const ROLE_TITLE_PATTERN =
+  /\b(engineer|developer|architect|manager|director|designer|analyst|consultant|specialist|scientist|researcher|recruiter|coordinator|representative|executive|officer|administrator|technician|editor|writer|counsel|attorney|accountant|strategist|planner|producer|intern|internship|fellow|associate|lead|principal|staff|head\s+of|vp|vice\s+president|cto|cfo|coo|ceo|cmo|cpo|sdet|devops|sre|qa|sales|marketing|product|success|operations|support)\b/i;
+
+const LOCATION_OR_WORKMODE_PATTERN =
+  /^(?:remote|hybrid|on-?site|onsite|worldwide|global|anywhere|us|usa|uk|eu|emea|apac|latam|dach|north\s+america|europe|united\s+states|united\s+kingdom|canada|germany|france|spain|italy|netherlands|ireland|australia|india|singapore|nyc|sf|new\s+york|san\s+francisco|london|berlin|munich|toronto|austin|seattle|chicago|boston|los\s+angeles|dublin|paris|amsterdam|sydney)\b|,\s*(?:[A-Z]{2}|USA|UK|Germany|Canada|United\s+States|United\s+Kingdom|Remote)\b|\ball\s+locations\b/i;
+
+function formatCompanySlug(slug: string): string {
+  const cleaned = slug
+    .replace(/[-_]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned) return "";
+  return cleaned
+    .split(" ")
+    .map((word) => {
+      if (word.length <= 2 && /^[a-z]+$/i.test(word)) return word.toUpperCase();
+      return word.charAt(0).toUpperCase() + word.slice(1);
+    })
+    .join(" ");
+}
+
+function normalizeAlnum(value: string): string {
+  return (value || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+/**
+ * Extracts an authoritative company name from a supported ATS URL path when present
+ * (e.g. `https://job-boards.greenhouse.io/samsara/jobs/8359152` -> `"Samsara"`).
+ */
+export function extractCompanyFromAtsUrl(
+  rawUrl?: string | null,
+  platform?: SupportedPlatform
+): string | null {
+  if (!rawUrl || typeof rawUrl !== "string") return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return null;
+  }
+
+  const host = parsed.hostname.toLowerCase();
+  const segments = parsed.pathname.split("/").map((s) => s.trim()).filter(Boolean);
+  if (segments.length === 0) return null;
+
+  const isGreenhouse = platform === "greenhouse" || host.includes("greenhouse.io");
+  const isLever = platform === "lever" || host.includes("lever.co");
+  const isWorkable = platform === "workable" || host.includes("workable.com");
+
+  if (isGreenhouse) {
+    const jobsIdx = segments.findIndex((s) => s.toLowerCase() === "jobs");
+    const slug = jobsIdx >= 1 ? segments[jobsIdx - 1] : segments[0];
+    if (slug && !["embed", "jobs", "boards"].includes(slug.toLowerCase())) {
+      return formatCompanySlug(slug);
+    }
+  } else if (isLever) {
+    const slug = segments[0];
+    if (slug && !NON_JOB_PATH_SEGMENTS.has(slug.toLowerCase())) {
+      return formatCompanySlug(slug);
+    }
+  } else if (isWorkable) {
+    const jIdx = segments.findIndex((s) => s.toLowerCase() === "j");
+    const slug = jIdx >= 1 ? segments[jIdx - 1] : null;
+    if (slug && !NON_JOB_PATH_SEGMENTS.has(slug.toLowerCase())) {
+      return formatCompanySlug(slug);
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Detects strings that represent a geographic location or work mode (e.g. `"Remote - Germany"`,
+ * `"Remote, United States"`, `"US: All locations"`) rather than a job title or company name.
+ */
+export function looksLikeLocationOrWorkMode(text?: string | null): boolean {
+  const cleaned = cleanSnippetText(text || "");
+  if (!cleaned || cleaned.length > 72) return false;
+  if (ROLE_TITLE_PATTERN.test(cleaned)) return false;
+  return LOCATION_OR_WORKMODE_PATTERN.test(cleaned);
+}
+
+/**
+ * Detects whether a string contains strong job-title / role keywords.
+ */
+export function looksLikeJobTitle(text?: string | null): boolean {
+  const cleaned = cleanSnippetText(text || "");
+  if (!cleaned) return false;
+  return ROLE_TITLE_PATTERN.test(cleaned);
+}
+
+/**
+ * Heals inverted job metadata where a location string landed in `title` and the role title
+ * landed in `company` (e.g. `title: "Remote - Germany"`, `company: "Senior Sales Engineer, DACH"`).
+ */
+export function normalizeJobMetadata(params: {
+  title?: string | null;
+  company?: string | null;
+  location?: string | null;
+  applyLink?: string | null;
+}): {
+  title: string;
+  company: string;
+  location: string | null;
+} {
+  let title = cleanSnippetText(params.title || "");
+  let company = cleanSnippetText(params.company || "");
+  let location = params.location ? cleanSnippetText(params.location) : null;
+  const urlCompany = extractCompanyFromAtsUrl(params.applyLink);
+
+  // Strip trailing "| <Company> Careers" / "| Greenhouse" noise from title if present
+  const careersMatch = title.match(/^(.+?)\s*\|\s*([^|]+?)\s+Careers$/i);
+  if (careersMatch) {
+    title = careersMatch[1].trim();
+    if (!company || looksLikeJobTitle(company)) {
+      // Preserve existing role title if company holds the actual role
+      if (looksLikeLocationOrWorkMode(title) && looksLikeJobTitle(company)) {
+        location = title;
+        title = company;
+      }
+      company = careersMatch[2].trim();
+    }
+  }
+
+  // Core inversion guard: title is actually a location/work-mode and company is actually the job title
+  if (looksLikeLocationOrWorkMode(title) && looksLikeJobTitle(company)) {
+    const recoveredLocation = title;
+    title = company;
+    company = urlCompany || "Hiring Company";
+    if (!location || /^remote\s*\/\s*hybrid$/i.test(location) || /^location on listing$/i.test(location)) {
+      location = recoveredLocation;
+    }
+  } else if (looksLikeLocationOrWorkMode(company) && urlCompany) {
+    if (!location || /^remote\s*\/\s*hybrid$/i.test(location) || /^location on listing$/i.test(location)) {
+      location = company;
+    }
+    company = urlCompany;
+  }
+
+  return {
+    title: title || "Open Role",
+    company: company || urlCompany || "Hiring Company",
+    location,
+  };
+}
+
+/**
+ * Parses clean Job Title, Company Name, and optional extracted Location from ATS search titles.
+ * Uses URL-derived company slugs and location heuristics so Greenhouse `<Role> - <Location>` titles
+ * never invert into `title = "Remote - Germany", company = "Senior Sales Engineer"`.
+ */
+export function parseTitleAndCompany(
+  rawTitle: string,
+  platform: SupportedPlatform,
+  url: string
+): { title: string; company: string; extractedLocation?: string } {
+  const clean = cleanSnippetText(rawTitle);
+  const urlCompany = extractCompanyFromAtsUrl(url, platform);
+  const urlCompanyKey = normalizeAlnum(urlCompany || "");
+
+  let title = "";
+  let company = "";
+  let extractedLocation: string | undefined;
+
+  if (platform === "greenhouse") {
+    const m1 = clean.match(/^Job Application for (.+?) at (.+?)(?:\s*[-|]\s*Greenhouse)?$/i);
+    if (m1) {
+      title = m1[1].trim();
+      company = m1[2].trim();
+    } else {
+      const mAt = clean.match(/^(.+?)\s+at\s+(.+?)(?:\s*[-|]\s*Greenhouse)?$/i);
+      if (mAt && !mAt[1].toLowerCase().includes("job application")) {
+        title = mAt[1].trim();
+        company = mAt[2].trim();
+      } else {
+        // Check for trailing "| <Company> Careers" or "| Greenhouse"
+        let working = clean.replace(/\s*\|\s*Greenhouse$/i, "").trim();
+        const careersSuffix = working.match(/^(.+?)\s*\|\s*([^|]+?)\s+Careers$/i);
+        let suffixCompany: string | null = null;
+        if (careersSuffix) {
+          working = careersSuffix[1].trim();
+          suffixCompany = careersSuffix[2].trim();
+        }
+
+        const dashParts = working.split(/\s+-\s+/).map((p) => p.trim()).filter(Boolean);
+        if (dashParts.length >= 2) {
+          const first = dashParts[0];
+          const rest = dashParts.slice(1).join(" - ");
+          const firstKey = normalizeAlnum(first);
+
+          if (urlCompanyKey && firstKey && (firstKey === urlCompanyKey || urlCompanyKey.startsWith(firstKey))) {
+            company = first;
+            title = rest;
+          } else if (looksLikeLocationOrWorkMode(rest)) {
+            title = first;
+            extractedLocation = rest;
+            company = suffixCompany || urlCompany || "Hiring Company";
+          } else if (looksLikeJobTitle(first) && !looksLikeJobTitle(rest)) {
+            title = first;
+            company = suffixCompany || urlCompany || rest;
+          } else if (!looksLikeJobTitle(first) && looksLikeJobTitle(rest)) {
+            company = first;
+            title = rest;
+          } else {
+            title = first;
+            company = suffixCompany || urlCompany || rest;
+          }
+        } else {
+          title = working;
+          company = suffixCompany || urlCompany || "Hiring Company";
+        }
+      }
+    }
+  } else if (platform === "lever") {
+    const parts = clean.split(" - ");
+    if (parts.length >= 2) {
+      company = parts[0].trim();
+      title = parts.slice(1).join(" - ").replace(/\s*\|.*$/, "").trim();
+    }
+  } else if (platform === "workable") {
+    const cleaned = clean
+      .replace(/\s*-\s*Application$/i, "")
+      .replace(/\s*-\s*Workable$/i, "");
+    const parts = cleaned.split(" - ");
+    if (parts.length >= 2) {
+      title = parts[0].trim();
+      company = parts[1].trim();
+    }
+  } else if (platform === "wellfound") {
+    const cleaned = clean.replace(/\s*\|\s*Wellfound$/i, "");
+    const bulletParts = cleaned.split(" • ");
+    const mainPart = bulletParts[0] || cleaned;
+    const m = mainPart.match(/^(.+?)\s+at\s+(.+)$/i);
+    if (m) {
+      title = m[1].trim();
+      company = m[2].trim();
+    } else {
+      const dashParts = cleaned.split(" - ");
+      if (dashParts.length >= 2) {
+        company = dashParts[0].trim();
+        title = dashParts[1].trim();
+      }
+    }
+  }
+
+  if (!title) {
+    const dashSplit = clean.split(" - ");
+    if (dashSplit.length >= 2) {
+      title = dashSplit[0].trim();
+      company = dashSplit[1].replace(/\|.*$/, "").trim();
+    } else {
+      title = clean.replace(/\s*\|.*$/, "").trim() || "Open Role";
+      company = urlCompany || "Hiring Company";
+    }
+  }
+
+  const normalized = normalizeJobMetadata({
+    title,
+    company,
+    location: extractedLocation || null,
+    applyLink: url,
+  });
+
+  return {
+    title: normalized.title,
+    company: normalized.company,
+    ...(normalized.location ? { extractedLocation: normalized.location } : {}),
+  };
+}

@@ -136,3 +136,56 @@ export function isApplicationActive(applicationStatus: string | null | undefined
   const normalized = applicationStatus.toLowerCase().trim();
   return !["rejected", "withdrawn", "archived", "closed"].includes(normalized);
 }
+
+export interface ResolvableQAStage {
+  id: string;
+  stage_type: QAStageType | string;
+  is_active?: boolean | null;
+  status?: string | null;
+  stage_order?: number | null;
+}
+
+/**
+ * Deterministically resolves the active preparation stage for a workspace.
+ * Priority:
+ *   1. Explicitly requested stageId (when present in stages)
+ *   2. Stage explicitly flagged `is_active === true`
+ *   3. Most recently progressed stage (`status === "in_progress"` or `"completed"`)
+ *   4. Canonical stage matching the application's current status
+ *   5. First stage by `stage_order` (never blindly the last unprepared stage)
+ */
+export function resolveActiveQAStage<T extends ResolvableQAStage>(
+  stages: T[] | null | undefined,
+  options: {
+    requestedStageId?: string | null;
+    canonicalStageType?: QAStageType | null;
+  } = {}
+): T | null {
+  if (!Array.isArray(stages) || stages.length === 0) {
+    return null;
+  }
+
+  const ordered = [...stages].sort(
+    (a, b) => (a.stage_order ?? Number.MAX_SAFE_INTEGER) - (b.stage_order ?? Number.MAX_SAFE_INTEGER)
+  );
+
+  if (options.requestedStageId) {
+    const requested = ordered.find((s) => s.id === options.requestedStageId);
+    if (requested) return requested;
+  }
+
+  const active = ordered.find((s) => s.is_active === true);
+  if (active) return active;
+
+  const progressed = [...ordered]
+    .reverse()
+    .find((s) => s.status === "in_progress" || s.status === "completed");
+  if (progressed) return progressed;
+
+  if (options.canonicalStageType) {
+    const canonical = ordered.find((s) => s.stage_type === options.canonicalStageType);
+    if (canonical) return canonical;
+  }
+
+  return ordered[0] || null;
+}

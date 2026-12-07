@@ -4,7 +4,7 @@ import { createUserRateLimiter } from "@/utils/resumeEditorAi";
 import { buildApplicationQAContext, QAAuthorizationError, QANotFoundError } from "@/services/qa/qaContextBuilder";
 import { summarizeRiskRadar } from "@/services/qa/questionRiskRadarService";
 import { buildApplicationMemory } from "@/services/qa/applicationMemoryService";
-import { mapApplicationStatusToStageType } from "@/services/qa/qaStageMapper";
+import { mapApplicationStatusToStageType, resolveActiveQAStage } from "@/services/qa/qaStageMapper";
 import type { QAQuestion, QAAnswer, QAStageType } from "@shared/types/qa";
 
 const radarRateLimiter = createUserRateLimiter(60, 60_000);
@@ -52,22 +52,20 @@ export async function GET(
       });
     }
 
-    // 3. Resolve Active Stage (optional ?stageId=, then live is_active = true, then canonical stage)
+    // 3. Resolve Active Stage deterministically (requested -> is_active -> progressed -> canonical -> first)
     const requestedStageId = req.nextUrl.searchParams.get("stageId");
     const { data: stages } = await supabase
       .from("qa_preparation_stages")
-      .select("id, stage_type, is_active, stage_order")
+      .select("id, stage_type, is_active, status, stage_order")
       .eq("workspace_id", workspace.id)
       .order("stage_order", { ascending: true });
 
     const allStages = stages || [];
     const canonicalStageType = mapApplicationStatusToStageType(context.status);
-    const activeStage =
-      (requestedStageId ? allStages.find((s: any) => s.id === requestedStageId) : undefined) ||
-      allStages.find((s: any) => s.is_active === true) ||
-      allStages.find((s: any) => s.stage_type === canonicalStageType) ||
-      allStages[allStages.length - 1] ||
-      null;
+    const activeStage = resolveActiveQAStage(allStages, {
+      requestedStageId,
+      canonicalStageType,
+    });
 
     const stageType: QAStageType = (activeStage?.stage_type as QAStageType) || canonicalStageType;
 

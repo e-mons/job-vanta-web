@@ -109,3 +109,87 @@ export const QAGenerationOutputSchema = z.object({
 
 export type QAQuestionOutput = z.infer<typeof QAQuestionOutputSchema>;
 export type QAGenerationOutput = z.infer<typeof QAGenerationOutputSchema>;
+
+/**
+ * Constrained JSON Schema passed to Gemini `config.responseJsonSchema` so structured
+ * generation never emits malformed property names or invalid enum values.
+ */
+export const QA_GENERATION_JSON_SCHEMA: Record<string, any> = {
+  type: "object",
+  required: ["readinessScore", "seniorityLevel", "roleSummary", "keyFocusAreas", "questions"],
+  properties: {
+    readinessScore: { type: "integer" },
+    seniorityLevel: { type: "string", enum: ["junior", "mid", "senior", "lead", "executive"] },
+    roleSummary: { type: "string" },
+    keyFocusAreas: { type: "array", items: { type: "string" } },
+    questions: {
+      type: "array",
+      items: {
+        type: "object",
+        required: [
+          "questionText",
+          "category",
+          "priority",
+          "riskLevel",
+          "difficulty",
+          "whatEmployerMeans",
+          "relevanceRationale",
+          "answerStrategy",
+          "evidenceReferences",
+          "answerAnchors",
+          "suggestedQuick",
+          "suggestedNormal",
+          "suggestedDetailed",
+          "truthStatus",
+        ],
+        properties: {
+          questionText: { type: "string" },
+          category: {
+            type: "string",
+            enum: [
+              "behavioral",
+              "technical",
+              "situational",
+              "resume_deep_dive",
+              "culture_fit",
+              "curveball",
+              "compensation",
+              "general",
+            ],
+          },
+          priority: { type: "string", enum: ["high", "medium", "low"] },
+          riskLevel: { type: "string", enum: ["high", "medium", "low"] },
+          difficulty: { type: "string", enum: ["easy", "medium", "hard"] },
+          whatEmployerMeans: { type: "string" },
+          relevanceRationale: { type: "string" },
+          answerStrategy: { type: "string" },
+          evidenceReferences: { type: "array", items: { type: "string" } },
+          answerAnchors: {
+            type: "array",
+            items: {
+              type: "object",
+              required: ["fact", "sourceSection", "confidence"],
+              properties: {
+                fact: { type: "string" },
+                sourceSection: {
+                  type: "string",
+                  enum: ["experience", "skills", "education", "projects", "certifications", "general"],
+                },
+                confidence: { type: "string", enum: ["high", "medium", "low"] },
+              },
+            },
+          },
+          suggestedQuick: { type: "string", nullable: true },
+          suggestedNormal: { type: "string", nullable: true },
+          suggestedDetailed: { type: "string", nullable: true },
+          truthStatus: {
+            type: "string",
+            enum: ["verified", "unverified", "needs_clarification"],
+          },
+          clarificationTopic: { type: "string", nullable: true },
+          clarificationPrompt: { type: "string", nullable: true },
+        },
+      },
+    },
+  },
+};

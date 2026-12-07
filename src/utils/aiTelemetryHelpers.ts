@@ -9,6 +9,8 @@ export const AI_USAGE_FEATURES = [
   "cover_letter",
   "job_compatibility",
   "career_coach",
+  "interview_qa",
+  "voice_practice",
   "support_chat",
   "auto_apply",
   "other",

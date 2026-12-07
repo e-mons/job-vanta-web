@@ -18,15 +18,16 @@ describe("Audit #28 — Admin Support Desk & 9-Tab AI Q&A Ops Center", () => {
   describe("Live Gemini model allowlist & qaSettingsUpdateSchema", () => {
     it("allows only live Google Gemini models and blocks fictional/retired IDs", () => {
       expect(APPROVED_GEMINI_MODELS).toEqual([
-        "gemini-2.5-flash",
-        "gemini-2.5-flash-lite",
-        "gemini-2.5-pro",
-        "gemini-2.0-flash",
+        "gemini-flash-lite-latest",
+        "gemini-3.5-flash-lite",
+        "gemini-3.1-flash-lite",
+        "gemini-3.8-flash",
+        "gemini-flash-latest",
       ]);
 
       expect(
         qaSettingsUpdateSchema.safeParse({
-          active_gemini_model: "gemini-2.5-flash",
+          active_gemini_model: "gemini-flash-lite-latest",
           generation_timeout_ms: 45000,
           max_retries: 3,
           audio_retention_hours: 48,
@@ -38,7 +39,7 @@ describe("Audit #28 — Admin Support Desk & 9-Tab AI Q&A Ops Center", () => {
       ).toMatchObject({
         success: true,
         data: {
-          active_gemini_model: "gemini-2.5-flash",
+          active_gemini_model: "gemini-flash-lite-latest",
           generation_timeout_ms: 45000,
           max_retries: 3,
           audio_retention_hours: 48,
@@ -47,9 +48,9 @@ describe("Audit #28 — Admin Support Desk & 9-Tab AI Q&A Ops Center", () => {
         },
       });
 
-      // Fictional / retired models must fail
+      // Retired / fictional models must fail
       expect(
-        qaSettingsUpdateSchema.safeParse({ active_gemini_model: "gemini-3.8-flash" }).success
+        qaSettingsUpdateSchema.safeParse({ active_gemini_model: "gemini-2.0-flash" }).success
       ).toBe(false);
       expect(
         qaSettingsUpdateSchema.safeParse({ active_gemini_model: "gemini-1.5-flash" }).success

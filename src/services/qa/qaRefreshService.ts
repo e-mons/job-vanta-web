@@ -2,7 +2,7 @@ import { createClient } from "@/utils/supabase/server";
 import { buildApplicationQAContext, QANotFoundError } from "./qaContextBuilder";
 import { buildApplicationMemory } from "./applicationMemoryService";
 import { summarizeRiskRadar } from "./questionRiskRadarService";
-import { STAGE_DEFINITIONS, mapApplicationStatusToStageType } from "./qaStageMapper";
+import { STAGE_DEFINITIONS, mapApplicationStatusToStageType, resolveActiveQAStage } from "./qaStageMapper";
 import type { 
   FiveMinuteRefreshPayload, 
   NervousModePayload, 
@@ -107,7 +107,7 @@ async function resolveWorkspaceAndActiveStage(params: {
   try {
     const stagesQuery = supabase
       .from("qa_preparation_stages")
-      .select("id, stage_type, title, is_active, stage_order")
+      .select("id, stage_type, title, is_active, status, stage_order")
       .eq("workspace_id", workspace.id);
     const { data: stagesData } =
       typeof stagesQuery?.order === "function"
@@ -118,12 +118,10 @@ async function resolveWorkspaceAndActiveStage(params: {
     stages = [];
   }
 
-  const activeStage =
-    (requestedStageId ? stages.find((s) => s.id === requestedStageId) : undefined) ||
-    stages.find((s) => s.is_active === true) ||
-    stages.find((s) => s.stage_type === canonicalStage) ||
-    stages[stages.length - 1] ||
-    null;
+  const activeStage = resolveActiveQAStage(stages, {
+    requestedStageId,
+    canonicalStageType: canonicalStage,
+  });
 
   const resolvedStageType: QAStageType =
     (activeStage?.stage_type as QAStageType) || canonicalStage;

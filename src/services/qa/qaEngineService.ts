@@ -1,5 +1,5 @@
 import { createClient } from "@/utils/supabase/server";
-import { callGeminiWithFallback } from "@/utils/gemini";
+import { callGeminiWithFallback, getLastResolvedGeminiModel } from "@/utils/gemini";
 import { initResilientDns } from "@/utils/resilientDns";
 import { buildApplicationQAContext, QAAuthorizationError, QANotFoundError } from "./qaContextBuilder";
 
@@ -7,7 +7,7 @@ initResilientDns();
 import { getOrCreateQAWorkspace } from "./qaWorkspaceService";
 import { buildQAPrompt } from "./qaPromptBuilder";
 import { STAGE_DEFINITIONS } from "./qaStageMapper";
-import { QAGenerationOutputSchema, type QAGenerationOutput } from "./qaSchemas";
+import { QAGenerationOutputSchema, QA_GENERATION_JSON_SCHEMA, type QAGenerationOutput } from "./qaSchemas";
 import type { 
   QAWorkspace, 
   QAStage, 
@@ -74,7 +74,15 @@ export function parseAndValidateAIResponse(rawContent: string): QAGenerationOutp
   try {
     parsedJson = JSON.parse(cleaned);
   } catch (err: any) {
-    throw new QAInvalidAIOutputError(`JSON parse error: ${err.message}`);
+    // Deterministic salvage for minor LLM JSON glitches (trailing commas or stray unquoted property keys like `$answerStrategy:`)
+    try {
+      const salvaged = cleaned
+        .replace(/,\s*([}\]])/g, "$1")
+        .replace(/([{,]\s*)\$?([A-Za-z_][A-Za-z0-9_]*)(\s*:)/g, '$1"$2"$3');
+      parsedJson = JSON.parse(salvaged);
+    } catch {
+      throw new QAInvalidAIOutputError(`JSON parse error: ${err.message}`);
+    }
   }
 
   const validationResult = QAGenerationOutputSchema.safeParse(parsedJson);
@@ -141,12 +149,12 @@ export async function prepareApplicationQA(
   // 2. Resolve or create QA Workspace
   const { workspace } = await getOrCreateQAWorkspace(applicationId, authenticatedUserId, supabase);
 
-  // 3. Concurrency / In-Progress lock check (lock window: 2 minutes)
+  // 3. Concurrency / In-Progress lock check (lock window: 65s — aligned with 60s serverless maxDuration)
   const now = Date.now();
   const lastUpdated = new Date(workspace.updated_at).getTime();
   const isCurrentlyPreparing = workspace.status === "preparing" || workspace.status === "regenerating";
 
-  if (isCurrentlyPreparing && now - lastUpdated < 120000 && !forceRegenerate) {
+  if (isCurrentlyPreparing && now - lastUpdated < 65000 && !forceRegenerate) {
     throw new QAGenerationInProgressError();
   }
 
@@ -240,13 +248,23 @@ export async function prepareApplicationQA(
     // Construct Prompt with context minimization, injection boundaries & prior round learning
     const prompt = buildQAPrompt(context, targetStageType, roundLearning);
 
-    // 8. Invoke Gemini with model fallback & JSON mode
+    // 8. Invoke Gemini with live model fallback, admin settings timeout budget & telemetry
+    const totalTimeoutMs = Math.max(25000, Math.min(50000, Number(settings.generation_timeout_ms) || 45000));
+    const perModelTimeoutMs = Math.min(25000, totalTimeoutMs);
     let rawResponse: string;
     if (options.mockGeminiRunner) {
       rawResponse = await options.mockGeminiRunner(prompt);
     } else {
       rawResponse = await callGeminiWithFallback(prompt, {
         responseMimeType: "application/json",
+        responseJsonSchema: QA_GENERATION_JSON_SCHEMA,
+        preferredModel: settings.active_gemini_model,
+        timeoutMs: perModelTimeoutMs,
+        totalTimeoutMs,
+        telemetry: {
+          feature: "interview_qa",
+          userId: authenticatedUserId,
+        },
       });
     }
 
@@ -255,8 +273,13 @@ export async function prepareApplicationQA(
     try {
       validatedOutput = parseAndValidateAIResponse(rawResponse);
     } catch (parseErr: any) {
+      const remainingBudgetMs = totalTimeoutMs - (Date.now() - genStartTime);
+      if (!options.mockGeminiRunner && remainingBudgetMs < 10000) {
+        throw parseErr;
+      }
+
       console.warn(`[QA Engine] First parse attempt failed: ${parseErr.message}. Attempting single repair...`);
-      // Retry once with repair prompt
+      // Retry once with repair prompt bounded by remaining wall-clock budget
       const repairPrompt = `
 You previously returned an invalid JSON response for interview preparation.
 Error: ${parseErr.message}
@@ -269,7 +292,17 @@ ${prompt}
 
       const repairedResponse = options.mockGeminiRunner
         ? await options.mockGeminiRunner(repairPrompt)
-        : await callGeminiWithFallback(repairPrompt, { responseMimeType: "application/json" });
+        : await callGeminiWithFallback(repairPrompt, {
+            responseMimeType: "application/json",
+            responseJsonSchema: QA_GENERATION_JSON_SCHEMA,
+            preferredModel: settings.active_gemini_model,
+            timeoutMs: Math.min(20000, remainingBudgetMs),
+            totalTimeoutMs: remainingBudgetMs,
+            telemetry: {
+              feature: "interview_qa",
+              userId: authenticatedUserId,
+            },
+          });
 
       validatedOutput = parseAndValidateAIResponse(repairedResponse);
     }
@@ -471,12 +504,27 @@ ${prompt}
       throw new Error(`Failed to update workspace status: ${wsUpdateError.message}`);
     }
 
+    const stageUpdatedAt = new Date().toISOString();
+    // Ensure sibling stages are deactivated before activating the newly prepared stage (non-fatal for minimal mocks)
+    try {
+      const siblingDeactivate = supabase
+        .from("qa_preparation_stages")
+        .update({ is_active: false, updated_at: stageUpdatedAt })
+        .eq("workspace_id", workspace.id);
+      if (typeof siblingDeactivate?.neq === "function") {
+        await siblingDeactivate.neq("id", stage.id);
+      }
+    } catch {
+      // Minimal test mocks may not implement chained .neq()
+    }
+
     const { data: updatedStage } = await supabase
       .from("qa_preparation_stages")
       .update({
         status: "in_progress",
+        is_active: true,
         readiness_score: computedReadiness.readinessScore,
-        updated_at: new Date().toISOString(),
+        updated_at: stageUpdatedAt,
       })
       .eq("id", stage.id)
       .select()
@@ -498,7 +546,7 @@ ${prompt}
         latencyMs,
         promptTokens: Math.round(prompt.length / 4),
         completionTokens: Math.round(rawResponse.length / 4),
-        modelName: settings.active_gemini_model || "gemini-2.5-flash",
+        modelName: getLastResolvedGeminiModel() || settings.active_gemini_model || "gemini-flash-lite-latest",
         platform: "web",
       });
     } catch (telemetryErr) {
@@ -522,16 +570,17 @@ ${prompt}
       let errorCat: any = "provider_error";
       let genStatus: any = "failed";
 
+      const lowerErrMsg = (err.message || "").toLowerCase();
       if (err instanceof QAInvalidAIOutputError) {
         errorCat = "invalid_schema";
         genStatus = "invalid_output";
-      } else if (err.message?.includes("quota") || err.message?.includes("429") || err.message?.includes("RESOURCE_EXHAUSTED")) {
+      } else if (lowerErrMsg.includes("quota") || lowerErrMsg.includes("429") || lowerErrMsg.includes("resource_exhausted")) {
         errorCat = "rate_limit";
         genStatus = "rate_limited";
-      } else if (err.message?.includes("timeout")) {
+      } else if (lowerErrMsg.includes("timeout") || lowerErrMsg.includes("timed out") || lowerErrMsg.includes("deadline")) {
         errorCat = "timeout";
         genStatus = "timeout";
-      } else if (err.message?.includes("missing")) {
+      } else if (lowerErrMsg.includes("missing")) {
         errorCat = "missing_context";
       }
 
@@ -544,7 +593,7 @@ ${prompt}
         errorCategory: errorCat,
         errorMessage: err.message,
         latencyMs,
-        modelName: "gemini-2.5-flash",
+        modelName: getLastResolvedGeminiModel() || settings.active_gemini_model || "gemini-flash-lite-latest",
         platform: "web",
       });
     } catch (telemetryErr) {

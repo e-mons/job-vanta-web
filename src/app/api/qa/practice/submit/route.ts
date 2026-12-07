@@ -16,6 +16,8 @@ import { buildApplicationMemory } from "@/services/qa/applicationMemoryService";
 import { QAAuthorizationError, QANotFoundError } from "@/services/qa/qaContextBuilder";
 import type { QAQuestion, QAAnswer } from "@shared/types/qa";
 
+export const maxDuration = 60;
+
 const practiceSubmitRateLimiter = createUserRateLimiter(20, 60_000);
 
 const JsonPracticeSchema = z.object({

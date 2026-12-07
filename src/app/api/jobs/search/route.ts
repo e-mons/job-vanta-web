@@ -20,6 +20,7 @@ import {
   extractLocationFromListing,
   extractSalary,
   isValidAtsJobUrl,
+  parseTitleAndCompany,
 } from "@/utils/jobSearchHelpers";
 
 export const maxDuration = 60;
@@ -53,77 +54,6 @@ interface BraveSearchResultItem {
     long_name?: string;
     img?: string;
   };
-}
-
-/**
- * Parse clean Job Title and Company Name from platform-specific search titles
- */
-function parseTitleAndCompany(
-  rawTitle: string,
-  platform: SupportedPlatform,
-  url: string
-): { title: string; company: string } {
-  const clean = cleanSnippetText(rawTitle);
-
-  if (platform === "greenhouse") {
-    const m1 = clean.match(/^Job Application for (.+?) at (.+?)(?: - Greenhouse)?$/i);
-    if (m1) return { title: m1[1].trim(), company: m1[2].trim() };
-
-    const m2 = clean.match(/^(.+?)\s*-\s*(.+?)(?: \| Greenhouse)?$/i);
-    if (m2 && !m2[1].toLowerCase().includes("job application")) {
-      return { company: m2[1].trim(), title: m2[2].trim() };
-    }
-
-    const m3 = clean.match(/^(.+?)\s+at\s+(.+?)(?: \| Greenhouse)?$/i);
-    if (m3) return { title: m3[1].trim(), company: m3[2].trim() };
-  } else if (platform === "lever") {
-    const parts = clean.split(" - ");
-    if (parts.length >= 2) {
-      const company = parts[0].trim();
-      const role = parts.slice(1).join(" - ").replace(/\s*\|.*$/, "").trim();
-      return { company, title: role };
-    }
-  } else if (platform === "workable") {
-    const cleaned = clean
-      .replace(/\s*-\s*Application$/i, "")
-      .replace(/\s*-\s*Workable$/i, "");
-    const parts = cleaned.split(" - ");
-    if (parts.length >= 2) {
-      return { title: parts[0].trim(), company: parts[1].trim() };
-    }
-  } else if (platform === "wellfound") {
-    const cleaned = clean.replace(/\s*\|\s*Wellfound$/i, "");
-    const bulletParts = cleaned.split(" • ");
-    const mainPart = bulletParts[0] || cleaned;
-    const m = mainPart.match(/^(.+?)\s+at\s+(.+)$/i);
-    if (m) {
-      return { title: m[1].trim(), company: m[2].trim() };
-    }
-    const dashParts = cleaned.split(" - ");
-    if (dashParts.length >= 2) {
-      return { company: dashParts[0].trim(), title: dashParts[1].trim() };
-    }
-  }
-
-  const dashSplit = clean.split(" - ");
-  if (dashSplit.length >= 2) {
-    return {
-      title: dashSplit[0].trim(),
-      company: dashSplit[1].replace(/\|.*$/, "").trim(),
-    };
-  }
-
-  try {
-    const parsedUrl = new URL(url);
-    const pathParts = parsedUrl.pathname.split("/").filter(Boolean);
-    const guessedCompany = pathParts[0] || "Hiring Company";
-    return {
-      title: clean.replace(/\s*\|.*$/, "").trim() || "Open Role",
-      company: guessedCompany.charAt(0).toUpperCase() + guessedCompany.slice(1),
-    };
-  } catch {
-    return { title: clean || "Open Role", company: "Hiring Company" };
-  }
 }
 
 /**
@@ -587,16 +517,21 @@ export async function POST(req: NextRequest) {
 
     for (const { item, platform } of rawResults) {
       const snippet = cleanSnippetText(item.description || "");
-      const { title, company } = parseTitleAndCompany(item.title, platform, item.url);
+      const { title, company, extractedLocation: titleLocation } = parseTitleAndCompany(
+        item.title,
+        platform,
+        item.url
+      );
       const salary = extractSalary(`${item.title} ${snippet}`);
-      const { location: extractedLocation, isRemote: detectedRemote } =
+      const { location: listingLocation, isRemote: detectedRemote } =
         extractLocationFromListing(
           item.title,
           snippet,
           platform,
-          filters?.location || candidateLocation,
+          titleLocation || filters?.location || candidateLocation,
           Boolean(filters?.isRemote)
         );
+      const extractedLocation = titleLocation || listingLocation;
       const jobType = extractJobTypeFromListing(title, snippet, filters?.jobType);
       const experienceLevel = extractExperienceLevelFromListing(
         title,

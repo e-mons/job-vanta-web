@@ -1,6 +1,6 @@
 import { createClient } from "@/utils/supabase/server";
 import { buildApplicationQAContext, QAAuthorizationError, QANotFoundError } from "./qaContextBuilder";
-import { mapApplicationStatusToStageType, STAGE_DEFINITIONS } from "./qaStageMapper";
+import { mapApplicationStatusToStageType, resolveActiveQAStage, STAGE_DEFINITIONS } from "./qaStageMapper";
 import { calculateApplicationQAReadiness } from "./qaReadinessService";
 import { prepareApplicationQA } from "./qaEngineService";
 import type { 
@@ -46,17 +46,12 @@ export async function getStageJourneySummary(
 
   const allStages: QAStage[] = stagesData || [];
 
-  // 4. Resolve Active Stage (honor optional requestedStageId, then live is_active, then canonical stage)
+  // 4. Resolve Active Stage deterministically (requested -> is_active -> progressed -> canonical -> first)
   const canonicalStageType = mapApplicationStatusToStageType(context.status);
-  let activeStage =
-    (requestedStageId ? allStages.find((s) => s.id === requestedStageId) : undefined) ||
-    allStages.find((s) => s.is_active) ||
-    allStages.find((s) => s.stage_type === canonicalStageType) ||
-    allStages[0];
-
-  if (!activeStage && allStages.length > 0) {
-    activeStage = allStages[0];
-  }
+  const activeStage = resolveActiveQAStage(allStages, {
+    requestedStageId,
+    canonicalStageType,
+  });
 
   // 5. Fetch questions and answers for active stage
   const { data: rawQuestions } = await supabase
@@ -141,23 +136,24 @@ export async function transitionStage(
 
   const fromStage: QAStageType = previousActiveStage?.stage_type || "application";
 
-  // 4. Set is_active = false for all stages
-  await supabase
-    .from("qa_preparation_stages")
-    .update({ is_active: false, updated_at: new Date().toISOString() })
-    .eq("workspace_id", workspace.id);
-
-  // 5. Invoke Q&A Engine for target stage
+  // 4. Invoke Q&A Engine for target stage BEFORE mutating active stage flags
+  // (prevents leaving zero active stages if generation fails or times out)
   const preparedResult = await prepareApplicationQA(applicationId, authenticatedUserId, {
     stageType: targetStageType,
     forceRegenerate: options.forceRegenerate,
     customSupabaseClient: supabase,
   });
 
-  // 6. Set is_active = true on target stage
+  // 5. Atomically switch active stage only after preparation succeeds
+  const transitionNow = new Date().toISOString();
   await supabase
     .from("qa_preparation_stages")
-    .update({ is_active: true, updated_at: new Date().toISOString() })
+    .update({ is_active: false, updated_at: transitionNow })
+    .eq("workspace_id", workspace.id);
+
+  await supabase
+    .from("qa_preparation_stages")
+    .update({ is_active: true, updated_at: transitionNow })
     .eq("id", preparedResult.stage.id);
 
   // 7. Calculate Transition Diff
