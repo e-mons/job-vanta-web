@@ -36,6 +36,9 @@ export default function AdminAICostsPage() {
     free_daily_ai_applies: number;
     pro_daily_ai_applies: number;
     unlimited_daily_ai_applies: number;
+    free_daily_manual_applies: number;
+    pro_daily_manual_applies: number;
+    unlimited_daily_manual_applies: number;
     free_max_resumes: number;
     pro_max_resumes: number;
     ai_kill_switch: boolean;
@@ -43,6 +46,9 @@ export default function AdminAICostsPage() {
     free_daily_ai_applies: DEFAULT_SYSTEM_QUOTAS.free_daily_ai_applies,
     pro_daily_ai_applies: DEFAULT_SYSTEM_QUOTAS.pro_daily_ai_applies,
     unlimited_daily_ai_applies: DEFAULT_SYSTEM_QUOTAS.unlimited_daily_ai_applies,
+    free_daily_manual_applies: DEFAULT_SYSTEM_QUOTAS.free_daily_manual_applies,
+    pro_daily_manual_applies: DEFAULT_SYSTEM_QUOTAS.pro_daily_manual_applies,
+    unlimited_daily_manual_applies: DEFAULT_SYSTEM_QUOTAS.unlimited_daily_manual_applies,
     free_max_resumes: DEFAULT_SYSTEM_QUOTAS.free_max_resumes,
     pro_max_resumes: DEFAULT_SYSTEM_QUOTAS.pro_max_resumes,
     ai_kill_switch: DEFAULT_SYSTEM_QUOTAS.ai_kill_switch,
@@ -72,6 +78,15 @@ export default function AdminAICostsPage() {
           free_daily_ai_applies: quoJson.quotas.free_daily_ai_applies,
           pro_daily_ai_applies: quoJson.quotas.pro_daily_ai_applies,
           unlimited_daily_ai_applies: quoJson.quotas.unlimited_daily_ai_applies,
+          free_daily_manual_applies:
+            quoJson.quotas.free_daily_manual_applies ??
+            DEFAULT_SYSTEM_QUOTAS.free_daily_manual_applies,
+          pro_daily_manual_applies:
+            quoJson.quotas.pro_daily_manual_applies ??
+            DEFAULT_SYSTEM_QUOTAS.pro_daily_manual_applies,
+          unlimited_daily_manual_applies:
+            quoJson.quotas.unlimited_daily_manual_applies ??
+            DEFAULT_SYSTEM_QUOTAS.unlimited_daily_manual_applies,
           free_max_resumes: quoJson.quotas.free_max_resumes,
           pro_max_resumes: quoJson.quotas.pro_max_resumes,
           ai_kill_switch: quoJson.quotas.ai_kill_switch || false,
@@ -295,7 +310,7 @@ export default function AdminAICostsPage() {
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
               <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200/60 space-y-2">
                 <label className="block text-[11px] font-bold text-slate-600 uppercase">
-                  {PLAN_DISPLAY_NAMES.free} Lifetime Trial Applies
+                  {PLAN_DISPLAY_NAMES.free} AI Applies
                 </label>
                 <input
                   type="number"
@@ -306,7 +321,7 @@ export default function AdminAICostsPage() {
                   className="w-full h-10 px-3 bg-white border border-slate-300 rounded-xl text-sm font-bold text-slate-900 focus:outline-none focus:border-blue-500"
                 />
                 <p className="text-[10px] text-slate-400">
-                  Lifetime free trial cap (Standard: {DEFAULT_SYSTEM_QUOTAS.free_daily_ai_applies})
+                  Free tier cap (Standard: {DEFAULT_SYSTEM_QUOTAS.free_daily_ai_applies} — Paid required)
                 </p>
               </div>
 
@@ -329,7 +344,7 @@ export default function AdminAICostsPage() {
 
               <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200/60 space-y-2">
                 <label className="block text-[11px] font-bold text-slate-600 uppercase">
-                  {PLAN_DISPLAY_NAMES.unlimited} Daily Cap
+                  {PLAN_DISPLAY_NAMES.unlimited} Daily AI Cap
                 </label>
                 <input
                   type="number"
@@ -341,6 +356,59 @@ export default function AdminAICostsPage() {
                 />
                 <p className="text-[10px] text-slate-400">
                   ${PLAN_PRICING_MONTHLY_USD.unlimited}/mo fair-use ceiling (Standard: {DEFAULT_SYSTEM_QUOTAS.unlimited_daily_ai_applies}/day)
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200/60 space-y-2">
+                <label className="block text-[11px] font-bold text-slate-600 uppercase">
+                  {PLAN_DISPLAY_NAMES.free} Manual Applies
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={50}
+                  value={formData.free_daily_manual_applies}
+                  onChange={(e) => setFormData({ ...formData, free_daily_manual_applies: Number(e.target.value) })}
+                  className="w-full h-10 px-3 bg-white border border-slate-300 rounded-xl text-sm font-bold text-slate-900 focus:outline-none focus:border-blue-500"
+                />
+                <p className="text-[10px] text-slate-400">
+                  Free manual apply cap (Standard: {DEFAULT_SYSTEM_QUOTAS.free_daily_manual_applies})
+                </p>
+              </div>
+
+              <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200/60 space-y-2">
+                <label className="block text-[11px] font-bold text-slate-600 uppercase">
+                  {PLAN_DISPLAY_NAMES.pro} Daily Manual Applies
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={500}
+                  value={formData.pro_daily_manual_applies}
+                  onChange={(e) => setFormData({ ...formData, pro_daily_manual_applies: Number(e.target.value) })}
+                  className="w-full h-10 px-3 bg-white border border-slate-300 rounded-xl text-sm font-bold text-slate-900 focus:outline-none focus:border-blue-500"
+                />
+                <p className="text-[10px] text-slate-400">
+                  ${PLAN_PRICING_MONTHLY_USD.pro}/mo manual cap (Standard: {DEFAULT_SYSTEM_QUOTAS.pro_daily_manual_applies}/day)
+                </p>
+              </div>
+
+              <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200/60 space-y-2">
+                <label className="block text-[11px] font-bold text-slate-600 uppercase">
+                  {PLAN_DISPLAY_NAMES.unlimited} Daily Manual Cap
+                </label>
+                <input
+                  type="number"
+                  min={10}
+                  max={1000}
+                  value={formData.unlimited_daily_manual_applies}
+                  onChange={(e) => setFormData({ ...formData, unlimited_daily_manual_applies: Number(e.target.value) })}
+                  className="w-full h-10 px-3 bg-white border border-slate-300 rounded-xl text-sm font-bold text-slate-900 focus:outline-none focus:border-blue-500"
+                />
+                <p className="text-[10px] text-slate-400">
+                  Anti-abuse ceiling (Standard: {DEFAULT_SYSTEM_QUOTAS.unlimited_daily_manual_applies}/day)
                 </p>
               </div>
             </div>

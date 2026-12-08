@@ -5,12 +5,14 @@ import { createClient } from "@/utils/supabase/server";
 import { createAdminClient } from "@/utils/supabase/admin";
 import { createUserRateLimiter } from "@/utils/resumeEditorAi";
 import {
+  evaluateCheckoutEligibility,
   isAllowedCheckoutProductId,
   resolveTrustedSiteUrl,
   sanitizeMobileCallbackUrl,
   sanitizeWebRedirectPath,
   validatePromoCodeRecord,
 } from "@/utils/billingHelpers";
+import { resolvePlanTier } from "@/config/planCatalog";
 
 export const dynamic = "force-dynamic";
 
@@ -55,11 +57,32 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Invalid subscription product selected." }, { status: 400 });
     }
 
+    const adminSupabase = createAdminClient();
+
+    // Prevent double-billing: check if user already holds an active paid subscription
+    const { data: existingSub } = await adminSupabase
+      .from("subscriptions")
+      .select("plan_id, status, current_period_end, dodo_subscription_id, payment_provider")
+      .eq("user_id", user.id)
+      .maybeSingle();
+
+    const eligibility = evaluateCheckoutEligibility(existingSub, productId);
+    if (!eligibility.allowed) {
+      return NextResponse.json(
+        {
+          error: eligibility.message,
+          code: eligibility.code,
+          currentTier: eligibility.currentTier,
+          targetTier: eligibility.targetTier,
+        },
+        { status: 409 }
+      );
+    }
+
     // Validate promo code against public.promo_codes if defined in JobVanta DB
     let cleanDiscountCode: string | undefined;
     if (discountCode && discountCode.trim().length > 0) {
       const normalizedCode = discountCode.trim().toUpperCase();
-      const adminSupabase = createAdminClient();
       const { data: promoRow } = await adminSupabase
         .from("promo_codes")
         .select("id, code, discount_type, discount_value, plan_id, max_redemptions, redemptions_count, is_active, expires_at")
@@ -71,6 +94,21 @@ export async function POST(req: Request) {
         if (!promoCheck.valid) {
           return NextResponse.json({ error: promoCheck.message }, { status: 400 });
         }
+
+        const { data: priorRedemption } = await adminSupabase
+          .from("promo_redemptions")
+          .select("id")
+          .eq("promo_code_id", promoRow.id)
+          .eq("user_id", user.id)
+          .maybeSingle();
+
+        if (priorRedemption) {
+          return NextResponse.json(
+            { error: "You have already used this promo code on a previous order." },
+            { status: 400 }
+          );
+        }
+
         cleanDiscountCode = promoCheck.code;
       } else {
         // Allow Dodo-native discount codes not mirrored in local promo_codes
@@ -109,6 +147,8 @@ export async function POST(req: Request) {
       return_url,
       metadata: {
         userId: user.id,
+        targetPlanTier: resolvePlanTier(productId),
+        productId,
         return_path: safePath,
         ...(safeMobileUrl ? { mobileRedirectUrl: safeMobileUrl } : {}),
         ...(cleanDiscountCode ? { promoCode: cleanDiscountCode } : {}),

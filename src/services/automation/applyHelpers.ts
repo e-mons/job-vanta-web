@@ -1,5 +1,10 @@
 import { z } from "zod";
 import {
+  PLAN_DISPLAY_NAMES,
+  PLAN_PRICING_MONTHLY_USD,
+  type PlanTier,
+} from "@/config/planCatalog";
+import {
   PlatformType,
   PlatformAutomationCapability,
   detectPlatform,
@@ -472,4 +477,224 @@ export function resolveDirectFormUrl(jobUrl: string, platform: PlatformType): st
   } catch {
     return jobUrl;
   }
+}
+
+export interface ApplyQuotaConfig {
+  free_daily_ai_applies: number;
+  pro_daily_ai_applies: number;
+  unlimited_daily_ai_applies: number;
+  free_daily_manual_applies: number;
+  pro_daily_manual_applies: number;
+  unlimited_daily_manual_applies: number;
+  free_max_resumes: number;
+  pro_max_resumes: number;
+}
+
+export interface TodayApplyCounts {
+  aiAppliesUsedToday: number;
+  manualAppliesUsedToday: number;
+}
+
+/**
+ * Computes authoritative today (UTC) AI and manual apply counts across `subscriptions`
+ * and `user_daily_usage` so `/api/jobs/apply` and `/api/user/usage` always stay in sync.
+ */
+export function computeTodayUsageCounts(
+  subData:
+    | {
+        daily_usage_date?: string | null;
+        daily_ai_applies_count?: number | null;
+        daily_manual_applies_count?: number | null;
+      }
+    | null
+    | undefined,
+  usageRows:
+    | Array<{
+        usage_date?: string | null;
+        ai_applies_count?: number | null;
+        manual_applies_count?: number | null;
+      }>
+    | null
+    | undefined,
+  todayUtcDate: string = new Date().toISOString().split("T")[0]
+): TodayApplyCounts {
+  const subDate = subData?.daily_usage_date
+    ? String(subData.daily_usage_date).split("T")[0]
+    : null;
+  const subAiToday =
+    subDate === todayUtcDate && typeof subData?.daily_ai_applies_count === "number"
+      ? subData.daily_ai_applies_count
+      : 0;
+  const subManualToday =
+    subDate === todayUtcDate && typeof subData?.daily_manual_applies_count === "number"
+      ? subData.daily_manual_applies_count
+      : 0;
+
+  const todayRow = (usageRows || []).find(
+    (r) => r?.usage_date && String(r.usage_date).split("T")[0] === todayUtcDate
+  );
+
+  return {
+    aiAppliesUsedToday: Math.max(subAiToday, todayRow?.ai_applies_count || 0),
+    manualAppliesUsedToday: Math.max(subManualToday, todayRow?.manual_applies_count || 0),
+  };
+}
+
+export type ApplyAccessDenialCode =
+  | "SUBSCRIPTION_REQUIRED"
+  | "DAILY_LIMIT_EXCEEDED"
+  | "DAILY_MANUAL_LIMIT_EXCEEDED"
+  | "RESUME_LIMIT_EXCEEDED";
+
+export interface ApplyAccessEvaluation {
+  allowed: boolean;
+  shouldIncrementQuota?: boolean;
+  httpStatus?: 403 | 429;
+  code?: ApplyAccessDenialCode;
+  requiredTier?: "pro" | "unlimited";
+  error?: string;
+  limit?: number;
+  used?: number;
+  remaining?: number;
+}
+
+/**
+ * Single authoritative server-side gate for BOTH manual and automated job applications.
+ * - Free (Starter) users are ALWAYS blocked (`SUBSCRIPTION_REQUIRED`, HTTP 403).
+ * - Paid tiers (`pro`, `unlimited`) enforce exact split daily AI and manual quotas.
+ */
+export function evaluateJobApplicationAccess(params: {
+  tier: PlanTier;
+  applicationType: "manual" | "automated";
+  quotas: ApplyQuotaConfig;
+  aiAppliesUsedToday: number;
+  manualAppliesUsedToday: number;
+  otherInFlightAutomated?: number;
+  totalResumes?: number;
+  isUpdatingAlreadySubmitted?: boolean;
+}): ApplyAccessEvaluation {
+  const {
+    tier,
+    applicationType,
+    quotas,
+    aiAppliesUsedToday,
+    manualAppliesUsedToday,
+    otherInFlightAutomated = 0,
+    totalResumes,
+    isUpdatingAlreadySubmitted = false,
+  } = params;
+
+  // Hard paywall: free users cannot apply manually OR automatically
+  if (tier === "free") {
+    return {
+      allowed: false,
+      httpStatus: 403,
+      code: "SUBSCRIPTION_REQUIRED",
+      requiredTier: "pro",
+      error: `A paid subscription is required to apply for jobs. Upgrade to ${PLAN_DISPLAY_NAMES.pro} ($${PLAN_PRICING_MONTHLY_USD.pro}/mo) or ${PLAN_DISPLAY_NAMES.unlimited} ($${PLAN_PRICING_MONTHLY_USD.unlimited}/mo) to unlock manual and AI applications.`,
+      limit: 0,
+      used: 0,
+      remaining: 0,
+    };
+  }
+
+  if (applicationType === "manual") {
+    const manualLimit =
+      tier === "unlimited"
+        ? quotas.unlimited_daily_manual_applies
+        : quotas.pro_daily_manual_applies;
+
+    if (isUpdatingAlreadySubmitted) {
+      return {
+        allowed: true,
+        shouldIncrementQuota: false,
+        limit: manualLimit,
+        used: manualAppliesUsedToday,
+        remaining: Math.max(0, manualLimit - manualAppliesUsedToday),
+      };
+    }
+
+    if (manualAppliesUsedToday >= manualLimit) {
+      if (tier === "pro") {
+        return {
+          allowed: false,
+          httpStatus: 403,
+          code: "DAILY_MANUAL_LIMIT_EXCEEDED",
+          requiredTier: "unlimited",
+          error: `You have reached your daily limit of ${manualLimit} manual applications on ${PLAN_DISPLAY_NAMES.pro}. Upgrade to ${PLAN_DISPLAY_NAMES.unlimited} ($${PLAN_PRICING_MONTHLY_USD.unlimited}/mo) for unlimited manual applications!`,
+          limit: manualLimit,
+          used: manualAppliesUsedToday,
+          remaining: 0,
+        };
+      }
+
+      return {
+        allowed: false,
+        httpStatus: 429,
+        code: "DAILY_MANUAL_LIMIT_EXCEEDED",
+        requiredTier: "unlimited",
+        error: `You have reached today's fair-use ceiling of ${manualLimit} manual applications. Your quota resets tonight at 00:00 UTC.`,
+        limit: manualLimit,
+        used: manualAppliesUsedToday,
+        remaining: 0,
+      };
+    }
+
+    return {
+      allowed: true,
+      shouldIncrementQuota: true,
+      limit: manualLimit,
+      used: manualAppliesUsedToday,
+      remaining: Math.max(0, manualLimit - manualAppliesUsedToday),
+    };
+  }
+
+  // Automated AI Apply flow (paid tiers only)
+  if (tier === "pro" && typeof totalResumes === "number" && totalResumes > quotas.pro_max_resumes) {
+    return {
+      allowed: false,
+      httpStatus: 403,
+      code: "RESUME_LIMIT_EXCEEDED",
+      requiredTier: "unlimited",
+      error: `You have exceeded the ${quotas.pro_max_resumes} resume limit on ${PLAN_DISPLAY_NAMES.pro}. Upgrade to ${PLAN_DISPLAY_NAMES.unlimited} ($${PLAN_PRICING_MONTHLY_USD.unlimited}/mo) for unlimited resumes.`,
+    };
+  }
+
+  const aiLimit =
+    tier === "unlimited" ? quotas.unlimited_daily_ai_applies : quotas.pro_daily_ai_applies;
+  const effectiveUsed = aiAppliesUsedToday + Math.max(0, otherInFlightAutomated);
+
+  if (effectiveUsed >= aiLimit) {
+    if (tier === "pro") {
+      return {
+        allowed: false,
+        httpStatus: 403,
+        code: "DAILY_LIMIT_EXCEEDED",
+        requiredTier: "unlimited",
+        error: `You have reached your daily limit of ${aiLimit} AI auto-applies on ${PLAN_DISPLAY_NAMES.pro}. Upgrade to ${PLAN_DISPLAY_NAMES.unlimited} ($${PLAN_PRICING_MONTHLY_USD.unlimited}/mo) for ${quotas.unlimited_daily_ai_applies} AI auto-applies every day!`,
+        limit: aiLimit,
+        used: aiAppliesUsedToday,
+        remaining: 0,
+      };
+    }
+
+    return {
+      allowed: false,
+      httpStatus: 429,
+      code: "DAILY_LIMIT_EXCEEDED",
+      requiredTier: "unlimited",
+      error: `You have reached your daily fair-use limit of ${aiLimit} AI auto-applies. Your quota resets tonight at 00:00 UTC!`,
+      limit: aiLimit,
+      used: aiAppliesUsedToday,
+      remaining: 0,
+    };
+  }
+
+  return {
+    allowed: true,
+    shouldIncrementQuota: true,
+    limit: aiLimit,
+    used: aiAppliesUsedToday,
+    remaining: Math.max(0, aiLimit - effectiveUsed),
+  };
 }

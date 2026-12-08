@@ -21,6 +21,8 @@ import {
   useAgentTrackerStore,
   TrackerDatabaseRow,
 } from "@/store/useAgentTrackerStore";
+import { useSubscriptionStore } from "@/store/useSubscription";
+import UpgradeModal from "@/components/shared/UpgradeModal";
 import { createClient } from "@/utils/supabase/client";
 import CompanyLogo from "./CompanyLogo";
 import { toast } from "sonner";
@@ -63,6 +65,10 @@ export default function LiveAgentTrackerModal() {
   const [isSubmittingMissing, setIsSubmittingMissing] = useState(false);
   const [isRetrying, setIsRetrying] = useState(false);
   const [isManualTracking, setIsManualTracking] = useState(false);
+  const [isUpgradeModalOpen, setIsUpgradeModalOpen] = useState(false);
+  const [upgradeReason, setUpgradeReason] = useState("");
+  const { getPlanTier, fetchUsage } = useSubscriptionStore();
+  const planTier = getPlanTier();
   const logContainerRef = useRef<HTMLDivElement>(null);
   const supabase = useMemo(() => createClient(), []);
 
@@ -229,6 +235,11 @@ export default function LiveAgentTrackerModal() {
 
   const handleRetry = async () => {
     if (!activeApplicationId || isRetrying) return;
+    if (planTier === "free") {
+      setUpgradeReason("An active paid subscription is required to run automated applications.");
+      setIsUpgradeModalOpen(true);
+      return;
+    }
     if (!targetApplyUrl) {
       toast.error("No application link available to retry.");
       return;
@@ -254,6 +265,12 @@ export default function LiveAgentTrackerModal() {
       });
       const data = await res.json();
       if (!res.ok) {
+        if (data.code === "SUBSCRIPTION_REQUIRED" || data.code === "DAILY_LIMIT_EXCEEDED") {
+          updateStatus("failed", { error: data.error });
+          setUpgradeReason(data.error);
+          setIsUpgradeModalOpen(true);
+          return;
+        }
         const errMsg = data.error || "Failed to restart automated application.";
         updateStatus("failed", { error: errMsg });
         toast.error(errMsg);
@@ -271,7 +288,11 @@ export default function LiveAgentTrackerModal() {
 
   const handleManualTrackAndOpen = async () => {
     if (!targetApplyUrl || isManualTracking) return;
-    window.open(targetApplyUrl, "_blank", "noopener,noreferrer");
+    if (planTier === "free") {
+      setUpgradeReason("Free accounts cannot apply for jobs. Choose a subscription plan to continue.");
+      setIsUpgradeModalOpen(true);
+      return;
+    }
 
     setIsManualTracking(true);
     try {
@@ -290,15 +311,26 @@ export default function LiveAgentTrackerModal() {
           },
         }),
       });
-      if (res.ok) {
-        updateStatus("submitted", {
-          error: null,
-          confirmationText: "Tracked manual application on employer site.",
-        });
-        toast.success(`Opened ${activeJob.company} & tracked application!`);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (data.code === "SUBSCRIPTION_REQUIRED" || data.code === "DAILY_MANUAL_LIMIT_EXCEEDED") {
+          setUpgradeReason(data.error);
+          setIsUpgradeModalOpen(true);
+          return;
+        }
+        toast.error(data.error || "Could not start manual application.");
+        return;
       }
+
+      window.open(targetApplyUrl, "_blank", "noopener,noreferrer");
+      fetchUsage();
+      updateStatus("submitted", {
+        error: null,
+        confirmationText: "Tracked manual application on employer site.",
+      });
+      toast.success(`Opened ${activeJob.company} & tracked application!`);
     } catch {
-      toast.info(`Opened ${activeJob.company} application page.`);
+      toast.error(`Could not record manual application for ${activeJob.company}.`);
     } finally {
       setIsManualTracking(false);
     }
@@ -743,6 +775,13 @@ export default function LiveAgentTrackerModal() {
           </div>
         </motion.div>
       </div>
+      <UpgradeModal
+        isOpen={isUpgradeModalOpen}
+        onClose={() => setIsUpgradeModalOpen(false)}
+        targetTier={planTier === "free" ? "pro" : "unlimited"}
+        featureContext={planTier === "free" ? "apply_required" : "ai_apply_limit"}
+        reason={upgradeReason}
+      />
     </AnimatePresence>
   );
 }

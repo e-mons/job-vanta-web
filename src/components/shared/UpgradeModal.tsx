@@ -15,6 +15,7 @@ import {
   MessageSquareCheck,
   Tag,
   Loader2,
+  ExternalLink,
 } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -22,9 +23,20 @@ import {
   type PromoValidationResponse,
 } from "@/store/useSubscription";
 import { PLANS } from "@/config/plans";
+import {
+  DEFAULT_SYSTEM_QUOTAS,
+  PLAN_DISPLAY_NAMES,
+  PLAN_PRICING_MONTHLY_USD,
+} from "@/config/planCatalog";
 
 export type UpgradeTargetTier = "pro" | "unlimited" | "enterprise";
-export type FeatureContext = "resume_limit" | "ai_apply_limit" | "prepare_me" | "general";
+export type FeatureContext =
+  | "apply_required"
+  | "resume_limit"
+  | "ai_apply_limit"
+  | "manual_apply_limit"
+  | "prepare_me"
+  | "general";
 
 interface UpgradeModalProps {
   isOpen: boolean;
@@ -43,10 +55,43 @@ export default function UpgradeModal({
   featureContext = "general",
   returnPath,
 }: UpgradeModalProps) {
-  const { createCheckoutSession, validatePromoCode, isLoading, usage } = useSubscriptionStore();
+  const {
+    createCheckoutSession,
+    changePlan,
+    validatePromoCode,
+    getPlanTier,
+    paymentProvider,
+    dodoSubscriptionId,
+    isLoading,
+    usage,
+  } = useSubscriptionStore();
 
+  const currentTier = getPlanTier();
+  const effectiveProvider = String(
+    paymentProvider || usage?.subscription?.paymentProvider || ""
+  )
+    .trim()
+    .toLowerCase();
+  const isStoreManaged =
+    currentTier !== "free" &&
+    (effectiveProvider === "apple_iap" ||
+      effectiveProvider === "google_play" ||
+      effectiveProvider === "revenuecat");
+  const storeProviderLabel =
+    effectiveProvider === "apple_iap"
+      ? "Apple App Store"
+      : effectiveProvider === "google_play"
+        ? "Google Play"
+        : "Apple App Store / Google Play";
+  const storeManagementUrl =
+    effectiveProvider === "apple_iap"
+      ? "https://apps.apple.com/account/subscriptions"
+      : "https://play.google.com/store/account/subscriptions?package=com.jobvanta.app";
   const initialTier: "pro" | "unlimited" =
-    targetTier === "enterprise" || targetTier === "unlimited" ? "unlimited" : "pro";
+    targetTier === "enterprise" || targetTier === "unlimited" || currentTier === "pro"
+      ? "unlimited"
+      : "pro";
+
   const [selectedTier, setSelectedTier] = useState<"pro" | "unlimited">(initialTier);
   const [promoCode, setPromoCode] = useState("");
   const [promoValidating, setPromoValidating] = useState(false);
@@ -60,16 +105,28 @@ export default function UpgradeModal({
   }, [isOpen, initialTier]);
 
   const targetPlan = PLANS.find((p) => p.id === selectedTier) || PLANS[1];
-  const proMaxResumes = usage?.quotas?.proMaxResumes ?? 5;
-  const proDailyApplies = usage?.quotas?.proDailyApplies ?? 15;
-  const unlimitedDailyApplies = usage?.quotas?.unlimitedDailyApplies ?? 50;
+  const proMaxResumes = usage?.quotas?.proMaxResumes ?? DEFAULT_SYSTEM_QUOTAS.pro_max_resumes;
+  const proDailyApplies = usage?.quotas?.proDailyApplies ?? DEFAULT_SYSTEM_QUOTAS.pro_daily_ai_applies;
+  const unlimitedDailyApplies =
+    usage?.quotas?.unlimitedDailyApplies ?? DEFAULT_SYSTEM_QUOTAS.unlimited_daily_ai_applies;
+  const proDailyManual =
+    usage?.quotas?.proDailyManualApplies ?? DEFAULT_SYSTEM_QUOTAS.pro_daily_manual_applies;
+
+  const isInPlacePlanSwitch =
+    currentTier !== "free" &&
+    currentTier !== selectedTier &&
+    Boolean(dodoSubscriptionId || usage?.subscription?.dodoSubscriptionId);
 
   const getContextualHeadline = () => {
     switch (featureContext) {
+      case "apply_required":
+        return "Choose a Plan to Apply for Jobs";
       case "resume_limit":
         return selectedTier === "pro"
           ? "Unlock More Resumes with Pro"
           : "Create Unlimited Resumes without Limits";
+      case "manual_apply_limit":
+        return `Unlock Unlimited Manual Applies with ${PLAN_DISPLAY_NAMES.unlimited}`;
       case "ai_apply_limit":
         return selectedTier === "pro"
           ? `Apply to ${proDailyApplies} Jobs Daily with Pro`
@@ -83,16 +140,22 @@ export default function UpgradeModal({
 
   const getContextualSubhead = () => {
     switch (featureContext) {
+      case "apply_required":
+        return selectedTier === "pro"
+          ? `Job applications require an active subscription. Choose ${PLAN_DISPLAY_NAMES.pro} ($${PLAN_PRICING_MONTHLY_USD.pro}/mo) for ${proDailyApplies} AI auto-applies and ${proDailyManual} manual applies every day.`
+          : `Choose ${PLAN_DISPLAY_NAMES.unlimited} ($${PLAN_PRICING_MONTHLY_USD.unlimited}/mo) for ${unlimitedDailyApplies} AI auto-applies/day, unlimited manual applies, and AI voice interview coaching.`;
       case "resume_limit":
         return selectedTier === "pro"
-          ? `The Free plan includes 1 resume. Upgrade to Pro to create up to ${proMaxResumes} resumes, tailor for multiple roles, and unlock interview prep.`
-          : `You've reached the ${proMaxResumes}-resume Pro limit. Upgrade to Career Accelerator for unrestricted resume creations and continuous role tailoring.`;
+          ? `The Starter plan includes 1 resume. Upgrade to Pro to create up to ${proMaxResumes} resumes, tailor for multiple roles, and unlock job applications.`
+          : `You've reached the ${proMaxResumes}-resume Pro limit. Upgrade to ${PLAN_DISPLAY_NAMES.unlimited} for unlimited resumes and continuous role tailoring.`;
+      case "manual_apply_limit":
+        return `You've reached today's ${proDailyManual} manual application limit on Pro. Switch to ${PLAN_DISPLAY_NAMES.unlimited} ($${PLAN_PRICING_MONTHLY_USD.unlimited}/mo) for unlimited manual applications + ${unlimitedDailyApplies} AI auto-applies/day!`;
       case "ai_apply_limit":
         return selectedTier === "pro"
-          ? `You've used your free trial applications. Upgrade to Job Hunter Pro ($19/mo) for ${proDailyApplies} applications every day + role-specific interview coaching.`
-          : `Upgrade to Career Accelerator ($49/mo) for ${unlimitedDailyApplies} applications every day (fair-use) + AI voice interview simulator!`;
+          ? `Subscribe to ${PLAN_DISPLAY_NAMES.pro} ($${PLAN_PRICING_MONTHLY_USD.pro}/mo) for ${proDailyApplies} AI auto-applies and ${proDailyManual} manual applies every day.`
+          : `Upgrade to ${PLAN_DISPLAY_NAMES.unlimited} ($${PLAN_PRICING_MONTHLY_USD.unlimited}/mo) for ${unlimitedDailyApplies} AI auto-applies every day + unlimited manual applies + AI voice simulator!`;
       case "prepare_me":
-        return "Interview Coach is exclusively available on Pro and Accelerator plans. Get job-specific predicted questions, audio voice coaching, and job match tips.";
+        return "Interview Coach is available on Pro and Accelerator plans. Get job-specific predicted questions, audio voice coaching, and tailored STAR prep.";
       default:
         return targetPlan.description;
     }
@@ -112,8 +175,28 @@ export default function UpgradeModal({
 
   const handleCheckout = async () => {
     if (!targetPlan.priceId) return;
+    if (currentTier === selectedTier) {
+      toast.info(`You are already subscribed to ${targetPlan.name}.`);
+      onClose();
+      return;
+    }
+
+    if (isStoreManaged) {
+      toast.info(
+        `Your current subscription is managed via ${storeProviderLabel}. Please switch plans from your mobile store subscription settings to avoid duplicate billing.`
+      );
+      window.open(storeManagementUrl, "_blank", "noopener,noreferrer");
+      return;
+    }
+
     try {
       const codeToSend = promoResult?.valid ? promoResult.code : promoCode.trim() || undefined;
+      if (isInPlacePlanSwitch) {
+        const res = await changePlan(targetPlan.priceId, codeToSend);
+        toast.success(res.message || `Switched to ${targetPlan.name}!`);
+        onClose();
+        return;
+      }
       await createCheckoutSession(targetPlan.priceId, returnPath, codeToSend);
     } catch (err: any) {
       toast.error(err?.message || "Could not start checkout. Please try again.");
@@ -175,7 +258,11 @@ export default function UpgradeModal({
                     ) : (
                       <Sparkles className="w-3.5 h-3.5 text-blue-600" />
                     )}
-                    {selectedTier === "unlimited" ? "Maximum Velocity Tier" : "Recommended Upgrade"}
+                    {featureContext === "apply_required"
+                      ? "Subscription Required"
+                      : selectedTier === "unlimited"
+                        ? "Maximum Velocity Tier"
+                        : "Recommended Plan"}
                   </div>
                   <h2 className="text-2xl sm:text-3xl font-black tracking-tight text-slate-900 leading-tight">
                     {getContextualHeadline()}
@@ -191,35 +278,64 @@ export default function UpgradeModal({
                 </button>
               </div>
 
-              {/* Pro <-> Accelerator Switcher */}
-              <div className="grid grid-cols-2 gap-2 p-1 bg-slate-100 rounded-2xl mb-5">
+              {/* Selectable Plan Cards: Pro vs Accelerator */}
+              <div className="grid grid-cols-2 gap-2.5 mb-5">
                 <button
                   type="button"
                   onClick={() => {
                     setSelectedTier("pro");
                     setPromoResult(null);
                   }}
-                  className={`py-2 px-3 rounded-xl text-xs font-black transition-all cursor-pointer ${
+                  className={`p-3 rounded-2xl text-left transition-all cursor-pointer border-2 ${
                     selectedTier === "pro"
-                      ? "bg-white text-blue-600 shadow-sm"
-                      : "text-slate-500 hover:text-slate-900"
+                      ? "bg-blue-50/70 border-blue-600 shadow-sm"
+                      : "bg-slate-50 border-slate-200 hover:border-slate-300"
                   }`}
                 >
-                  Job Hunter Pro ($19/mo)
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-xs font-black text-slate-900">Job Hunter Pro</span>
+                    {currentTier === "pro" && (
+                      <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700">
+                        Active
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-lg font-black text-blue-600 mt-0.5">
+                    ${PLAN_PRICING_MONTHLY_USD.pro}
+                    <span className="text-[11px] font-bold text-slate-400">/mo</span>
+                  </p>
+                  <p className="text-[10px] font-bold text-slate-500 mt-0.5">
+                    {proDailyApplies} AI + {proDailyManual} Manual / day
+                  </p>
                 </button>
+
                 <button
                   type="button"
                   onClick={() => {
                     setSelectedTier("unlimited");
                     setPromoResult(null);
                   }}
-                  className={`py-2 px-3 rounded-xl text-xs font-black transition-all cursor-pointer ${
+                  className={`p-3 rounded-2xl text-left transition-all cursor-pointer border-2 ${
                     selectedTier === "unlimited"
-                      ? "bg-white text-purple-600 shadow-sm"
-                      : "text-slate-500 hover:text-slate-900"
+                      ? "bg-purple-50/70 border-purple-600 shadow-sm"
+                      : "bg-slate-50 border-slate-200 hover:border-slate-300"
                   }`}
                 >
-                  Accelerator ($49/mo)
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-xs font-black text-slate-900">Accelerator</span>
+                    {currentTier === "unlimited" && (
+                      <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700">
+                        Active
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-lg font-black text-purple-600 mt-0.5">
+                    ${PLAN_PRICING_MONTHLY_USD.unlimited}
+                    <span className="text-[11px] font-bold text-slate-400">/mo</span>
+                  </p>
+                  <p className="text-[10px] font-bold text-slate-500 mt-0.5">
+                    {unlimitedDailyApplies} AI + Unlimited Manual
+                  </p>
                 </button>
               </div>
 
@@ -243,33 +359,46 @@ export default function UpgradeModal({
                 </p>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div className="flex items-center gap-2.5">
+                    <div className="w-7 h-7 rounded-xl bg-indigo-100/80 flex items-center justify-center shrink-0">
+                      <Zap className="w-4 h-4 text-indigo-600" />
+                    </div>
+                    <span className="text-xs font-bold text-slate-800">
+                      {selectedTier === "unlimited"
+                        ? `${unlimitedDailyApplies} AI Auto-Applies / day`
+                        : `${proDailyApplies} AI Auto-Applies / day`}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-7 h-7 rounded-xl bg-cyan-100/80 flex items-center justify-center shrink-0">
+                      <ExternalLink className="w-4 h-4 text-cyan-700" />
+                    </div>
+                    <span className="text-xs font-bold text-slate-800">
+                      {selectedTier === "unlimited"
+                        ? "Unlimited Manual Applies"
+                        : `${proDailyManual} Manual Applies / day`}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-2.5">
                     <div className="w-7 h-7 rounded-xl bg-blue-100/80 flex items-center justify-center shrink-0">
                       <Rocket className="w-4 h-4 text-blue-600" />
                     </div>
                     <span className="text-xs font-bold text-slate-800">
                       {selectedTier === "unlimited"
                         ? "Unlimited Resumes"
-                        : `${proMaxResumes} Resumes / CVs`}
+                        : `${proMaxResumes} Tailored Resumes`}
                     </span>
                   </div>
 
                   <div className="flex items-center gap-2.5">
-                    <div className="w-7 h-7 rounded-xl bg-indigo-100/80 flex items-center justify-center shrink-0">
-                      <Zap className="w-4 h-4 text-indigo-600" />
-                    </div>
-                    <span className="text-xs font-bold text-slate-800">
-                      {selectedTier === "unlimited"
-                        ? `${unlimitedDailyApplies} AI Applies / day`
-                        : `${proDailyApplies} AI Applies / day`}
-                    </span>
-                  </div>
-
-                  <div className="flex items-center gap-2.5 sm:col-span-2">
                     <div className="w-7 h-7 rounded-xl bg-emerald-100/80 flex items-center justify-center shrink-0">
                       <MessageSquareCheck className="w-4 h-4 text-emerald-600" />
                     </div>
                     <span className="text-xs font-bold text-slate-800">
-                      Prepare Me: Full Job-Specific AI Q&amp;A Unlocked
+                      {selectedTier === "unlimited"
+                        ? "AI Voice + Full Q&A"
+                        : "Full Job-Specific Q&A"}
                     </span>
                   </div>
                 </div>
@@ -287,48 +416,50 @@ export default function UpgradeModal({
                 ))}
               </div>
 
-              {/* Server-Validated Promo Code Input */}
-              <div className="mb-5 p-3 rounded-2xl bg-slate-50 border border-slate-200/80">
-                <div className="flex items-center gap-2">
-                  <Tag className="w-4 h-4 text-slate-400 shrink-0 ml-1" />
-                  <input
-                    type="text"
-                    value={promoCode}
-                    onChange={(e) => {
-                      setPromoCode(e.target.value.toUpperCase());
-                      setPromoResult(null);
-                    }}
-                    placeholder="Have a promo code?"
-                    className="flex-1 bg-transparent text-xs font-bold text-slate-900 placeholder:text-slate-400 outline-none uppercase"
-                  />
-                  {promoCode.trim().length > 0 && (
-                    <button
-                      type="button"
-                      onClick={handleApplyPromo}
-                      disabled={promoValidating}
-                      className="px-3 py-1.5 rounded-xl bg-slate-900 text-white text-xs font-black hover:bg-slate-800 transition-colors cursor-pointer disabled:opacity-50"
+              {/* Server-Validated Promo Code Input (only for Dodo web billing) */}
+              {!isStoreManaged && (
+                <div className="mb-5 p-3 rounded-2xl bg-slate-50 border border-slate-200/80">
+                  <div className="flex items-center gap-2">
+                    <Tag className="w-4 h-4 text-slate-400 shrink-0 ml-1" />
+                    <input
+                      type="text"
+                      value={promoCode}
+                      onChange={(e) => {
+                        setPromoCode(e.target.value.toUpperCase());
+                        setPromoResult(null);
+                      }}
+                      placeholder="Have a promo code?"
+                      className="flex-1 bg-transparent text-xs font-bold text-slate-900 placeholder:text-slate-400 outline-none uppercase"
+                    />
+                    {promoCode.trim().length > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleApplyPromo}
+                        disabled={promoValidating}
+                        className="px-3 py-1.5 rounded-xl bg-slate-900 text-white text-xs font-black hover:bg-slate-800 transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        {promoValidating ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : "Verify"}
+                      </button>
+                    )}
+                  </div>
+                  {promoResult && (
+                    <p
+                      className={`mt-2 ml-1 text-xs font-bold ${
+                        promoResult.valid ? "text-emerald-600" : "text-rose-600"
+                      }`}
                     >
-                      {promoValidating ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : "Verify"}
-                    </button>
+                      {promoResult.valid
+                        ? `${promoResult.discountLabel} applied — $${promoResult.discountedPriceUsd}/mo at checkout`
+                        : promoResult.error || promoResult.message}
+                    </p>
                   )}
                 </div>
-                {promoResult && (
-                  <p
-                    className={`mt-2 ml-1 text-xs font-bold ${
-                      promoResult.valid ? "text-emerald-600" : "text-rose-600"
-                    }`}
-                  >
-                    {promoResult.valid
-                      ? `${promoResult.discountLabel} applied — $${promoResult.discountedPriceUsd}/mo at checkout`
-                      : promoResult.error || promoResult.message}
-                  </p>
-                )}
-              </div>
+              )}
 
               {/* Actions & Checkout Button */}
               <div className="flex flex-col gap-3">
                 <button
-                  disabled={isLoading || !targetPlan.priceId}
+                  disabled={isLoading || !targetPlan.priceId || currentTier === selectedTier}
                   onClick={handleCheckout}
                   className={`w-full flex items-center justify-center gap-3 py-4 rounded-2xl font-black text-base text-white shadow-xl transition-all active:scale-[0.99] cursor-pointer disabled:opacity-50 ${
                     selectedTier === "unlimited"
@@ -338,13 +469,23 @@ export default function UpgradeModal({
                 >
                   {isLoading ? (
                     <span className="animate-pulse flex items-center gap-2">
-                      <Sparkles className="w-5 h-5 animate-spin" /> Redirecting to Checkout...
+                      <Sparkles className="w-5 h-5 animate-spin" />{" "}
+                      {isInPlacePlanSwitch ? "Updating Subscription..." : "Redirecting to Checkout..."}
                     </span>
+                  ) : currentTier === selectedTier ? (
+                    <span>Current Active Plan</span>
+                  ) : isStoreManaged ? (
+                    <>
+                      <ExternalLink className="w-5 h-5" />
+                      <span>Manage Plan in {storeProviderLabel}</span>
+                    </>
                   ) : (
                     <>
                       <CreditCard className="w-5 h-5" />
                       <span>
-                        Upgrade to {targetPlan.name} (${effectivePrice}/mo)
+                        {isInPlacePlanSwitch
+                          ? `Switch to ${targetPlan.name} ($${effectivePrice}/mo)`
+                          : `Subscribe to ${targetPlan.name} ($${effectivePrice}/mo)`}
                       </span>
                       <ArrowRight className="w-4 h-4 ml-1" />
                     </>
@@ -353,7 +494,13 @@ export default function UpgradeModal({
 
                 <div className="flex items-center justify-center gap-2 text-slate-400 text-xs font-medium">
                   <ShieldCheck className="w-4 h-4 text-emerald-500" />
-                  <span>Cancel anytime • Secure checkout powered by Dodo Payments</span>
+                  <span>
+                    {isStoreManaged
+                      ? `Billed via ${storeProviderLabel} • Manage or switch plans in your store settings`
+                      : isInPlacePlanSwitch
+                        ? "Prorated in-place switch • No duplicate charges"
+                        : "Cancel anytime • Secure checkout powered by Dodo Payments"}
+                  </span>
                 </div>
               </div>
             </div>

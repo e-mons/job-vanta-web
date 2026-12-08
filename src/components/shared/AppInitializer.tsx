@@ -30,12 +30,14 @@ export default function AppInitializer() {
           try {
             await fetchSubscription();
             const usage = await fetchUsage();
-            const rawPlanName = usage?.planName || "Pro";
-            const capitalizedPlan = rawPlanName.charAt(0).toUpperCase() + rawPlanName.slice(1);
+            if (usage?.planTier && usage.planTier !== "free") {
+              const rawPlanName = usage.planName || "Pro";
+              const capitalizedPlan = rawPlanName.charAt(0).toUpperCase() + rawPlanName.slice(1);
 
-            toast.success(`Plan upgraded successfully! Welcome to JobVanta ${capitalizedPlan}.`, {
-              duration: 5000,
-            });
+              toast.success(`Plan upgraded successfully! Welcome to JobVanta ${capitalizedPlan}.`, {
+                duration: 5000,
+              });
+            }
           } catch (err) {
             console.warn("[AppInitializer] Post-payment hydration warning:", err);
           } finally {

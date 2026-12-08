@@ -84,9 +84,12 @@ describe("Audit #27 — AI Cost Telemetry, Margin Defense & System Quotas", () =
       }
 
       const fullPayload = systemQuotasUpdateSchema.safeParse({
-        free_daily_ai_applies: "2",
-        pro_daily_ai_applies: 15,
-        unlimited_daily_ai_applies: 100,
+        free_daily_ai_applies: "0",
+        pro_daily_ai_applies: 10,
+        unlimited_daily_ai_applies: 35,
+        free_daily_manual_applies: "0",
+        pro_daily_manual_applies: 20,
+        unlimited_daily_manual_applies: 100,
         free_max_resumes: 3,
         pro_max_resumes: 20,
         ai_kill_switch: false,
@@ -94,9 +97,12 @@ describe("Audit #27 — AI Cost Telemetry, Margin Defense & System Quotas", () =
       expect(fullPayload.success).toBe(true);
       if (fullPayload.success) {
         expect(fullPayload.data).toEqual({
-          free_daily_ai_applies: 2,
-          pro_daily_ai_applies: 15,
-          unlimited_daily_ai_applies: 100,
+          free_daily_ai_applies: 0,
+          pro_daily_ai_applies: 10,
+          unlimited_daily_ai_applies: 35,
+          free_daily_manual_applies: 0,
+          pro_daily_manual_applies: 20,
+          unlimited_daily_manual_applies: 100,
           free_max_resumes: 3,
           pro_max_resumes: 20,
           ai_kill_switch: false,
@@ -112,6 +118,12 @@ describe("Audit #27 — AI Cost Telemetry, Margin Defense & System Quotas", () =
       expect(systemQuotasUpdateSchema.safeParse({ pro_daily_ai_applies: 201 }).success).toBe(false);
       expect(systemQuotasUpdateSchema.safeParse({ unlimited_daily_ai_applies: 9 }).success).toBe(false);
       expect(systemQuotasUpdateSchema.safeParse({ unlimited_daily_ai_applies: 501 }).success).toBe(false);
+      expect(systemQuotasUpdateSchema.safeParse({ free_daily_manual_applies: -1 }).success).toBe(false);
+      expect(systemQuotasUpdateSchema.safeParse({ free_daily_manual_applies: 51 }).success).toBe(false);
+      expect(systemQuotasUpdateSchema.safeParse({ pro_daily_manual_applies: 0 }).success).toBe(false);
+      expect(systemQuotasUpdateSchema.safeParse({ pro_daily_manual_applies: 501 }).success).toBe(false);
+      expect(systemQuotasUpdateSchema.safeParse({ unlimited_daily_manual_applies: 9 }).success).toBe(false);
+      expect(systemQuotasUpdateSchema.safeParse({ unlimited_daily_manual_applies: 1001 }).success).toBe(false);
       expect(systemQuotasUpdateSchema.safeParse({ free_max_resumes: 0 }).success).toBe(false);
       expect(systemQuotasUpdateSchema.safeParse({ free_max_resumes: 21 }).success).toBe(false);
       expect(systemQuotasUpdateSchema.safeParse({ pro_max_resumes: 0 }).success).toBe(false);

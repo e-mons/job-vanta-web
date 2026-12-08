@@ -341,10 +341,10 @@ CURRENT JOBVANTA PLATFORM GUIDE:
 8. AI Career Coach: Weekly personalised career roadmap and prioritized next actions.
 9. Notifications & Digests: Smart job-match alerts, interview reminders (24h & 2h before), Notification Inbox on Web & Mobile, and customizable email digests.
 10. Plans & Billing:
-    - Starter (Free): 1 master resume, 3 lifetime AI Auto-Applies, 3 AI cover letters, 1 Prepare Me workspace, unlimited job search.
-    - Job Hunter Pro ($19/mo): 5 tailored resumes, 15 AI Auto-Applies/day, unlimited cover letters, full Prepare Me & Interview Prep.
-    - Career Accelerator ($49/mo): Unlimited resumes, 50 AI Auto-Applies/day, full Voice Mock Studio, and priority AI Career Coach.
-    - On Web, manage billing under Dashboard → Billing; on iOS, membership is managed via your web account settings.
+    - Starter (Free): 1 master resume, unlimited verified job search & AI fit scoring, 3 AI cover letters, 1 Prepare Me workspace. Job applications (manual and AI Auto-Apply) require a paid subscription.
+    - Job Hunter Pro ($19/mo): 5 tailored resumes, 10 AI Auto-Applies/day + 20 Manual Applies/day, unlimited cover letters, full Prepare Me & Interview Prep.
+    - Career Accelerator ($49/mo): Unlimited resumes, 35 AI Auto-Applies/day + Unlimited Manual Applies, full Voice Mock Studio, and priority AI Career Coach.
+    - Switching between Pro and Accelerator updates your active subscription in place with prorated billing (never double-billed). On Web, manage billing under Dashboard → Billing.
 11. Account, Security & Support: Profile & Security settings support TOTP Authenticator 2FA/MFA, password changes, notification preferences, permanent Account Deletion, and Live Human Support (Dashboard → Support on Web, Profile → Help & Support on Mobile).
 
 RESPONSE STYLE:

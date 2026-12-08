@@ -11,7 +11,7 @@ const faqs = [
   },
   {
     question: "What is included in the Starter (Free) plan?",
-    answer: "Starter is free forever with zero credit card required. It includes 1 master resume across our free templates, 3 lifetime trial 1-tap AI Auto-Applies, unlimited verified job searches, AI compatibility scores, and 1 Prepare Me interview session."
+    answer: "Starter is free forever with zero credit card required. It includes 1 master resume across our free templates, unlimited verified job searches, AI compatibility scores, and 1 Prepare Me interview session. To submit job applications (manual or AI 1-Tap Auto-Apply), upgrade anytime to Job Hunter Pro ($19/mo) or Career Accelerator ($49/mo)."
   },
   {
     question: "How does AI Job Matching & 1-Tap Auto-Apply work?",

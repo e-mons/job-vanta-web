@@ -36,6 +36,8 @@ export interface AdminSubscriptionRecord {
   status: 'active' | 'canceled' | 'past_due' | 'trialing' | string;
   amountMonthly: number;
   currentPeriodEnd?: string | null;
+  cancelAtPeriodEnd?: boolean;
+  paymentProvider?: string | null;
   dodoSubscriptionId?: string | null;
   dodoPaymentId?: string | null;
   createdAt: string;
@@ -80,6 +82,9 @@ export interface SystemQuotas {
   free_daily_ai_applies: number;
   pro_daily_ai_applies: number;
   unlimited_daily_ai_applies: number;
+  free_daily_manual_applies: number;
+  pro_daily_manual_applies: number;
+  unlimited_daily_manual_applies: number;
   free_max_resumes: number;
   pro_max_resumes: number;
   ai_kill_switch: boolean;

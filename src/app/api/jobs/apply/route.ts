@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/utils/supabase/server";
+import { createAdminClient } from "@/utils/supabase/admin";
 import { inngest } from "@/inngest/client";
 import {
   detectPlatform,
@@ -8,11 +9,10 @@ import {
   ApplyJobRequestSchema,
   IN_FLIGHT_APPLICATION_STATUSES,
   MAX_CONCURRENT_INFLIGHT_PER_USER,
+  computeTodayUsageCounts,
+  evaluateJobApplicationAccess,
 } from "@/services/automation/applyHelpers";
-import {
-  PLAN_PRICING_MONTHLY_USD,
-  resolvePlanTier,
-} from "@/config/planCatalog";
+import { resolvePlanTier } from "@/config/planCatalog";
 import {
   assertAIEnabled,
   getCachedSystemQuotas,
@@ -76,16 +76,63 @@ export async function POST(req: NextRequest) {
     const applyUrl = urlCheck.normalizedUrl;
     const platform = detectPlatform(applyUrl);
 
-    // Fetch existing application record (safely picking latest row even if historical duplicates exist)
-    const { data: existingRows } = await supabase
-      .from("job_applications")
-      .select("id, status, resume_id, resume_snapshot, filled_fields")
-      .eq("user_id", user.id)
-      .eq("metadata->>applyLink", applyUrl)
-      .order("created_at", { ascending: false })
-      .limit(1);
+    // Fetch subscription, daily usage, global quotas, and existing application record upfront
+    // so BOTH manual and automated flows enforce strict paid-plan gating before any work runs.
+    const todayUtcDate = new Date().toISOString().split("T")[0];
+    const [
+      { data: subData },
+      { data: usageRows },
+      quotas,
+      { data: existingRows },
+    ] = await Promise.all([
+      supabase
+        .from("subscriptions")
+        .select(
+          "status, plan_id, current_period_end, daily_ai_applies_count, daily_manual_applies_count, daily_usage_date"
+        )
+        .eq("user_id", user.id)
+        .maybeSingle(),
+      supabase
+        .from("user_daily_usage")
+        .select("usage_date, ai_applies_count, manual_applies_count")
+        .eq("user_id", user.id)
+        .eq("usage_date", todayUtcDate),
+      getCachedSystemQuotas(),
+      supabase
+        .from("job_applications")
+        .select("id, status, resume_id, resume_snapshot, filled_fields")
+        .eq("user_id", user.id)
+        .eq("metadata->>applyLink", applyUrl)
+        .order("created_at", { ascending: false })
+        .limit(1),
+    ]);
 
+    const tier = resolvePlanTier(subData?.plan_id, subData?.status, subData?.current_period_end);
+    const { aiAppliesUsedToday, manualAppliesUsedToday } = computeTodayUsageCounts(
+      subData,
+      usageRows,
+      todayUtcDate
+    );
     const existingApp = existingRows?.[0] || null;
+
+    // Immediate hard gate: free accounts cannot submit manual OR automated applications
+    if (tier === "free") {
+      const denial = evaluateJobApplicationAccess({
+        tier,
+        applicationType,
+        quotas,
+        aiAppliesUsedToday,
+        manualAppliesUsedToday,
+      });
+      return NextResponse.json(
+        {
+          error: denial.error,
+          code: denial.code,
+          requiredTier: denial.requiredTier,
+        },
+        { status: denial.httpStatus || 403 }
+      );
+    }
 
     // Fetch and verify owned resume if resumeId provided; otherwise preserve existing snapshot on retry
     let resolvedResumeId: string | null = resumeId || existingApp?.resume_id || null;
@@ -109,8 +156,28 @@ export async function POST(req: NextRequest) {
       resumeSnapshot = resume.content || null;
     }
 
-    // 1. MANUAL APPLICATION FLOW (Always Free)
+    // 1. MANUAL APPLICATION FLOW (Paid Plans Only, Daily Quota Enforced)
     if (applicationType === "manual") {
+      const manualAccess = evaluateJobApplicationAccess({
+        tier,
+        applicationType: "manual",
+        quotas,
+        aiAppliesUsedToday,
+        manualAppliesUsedToday,
+        isUpdatingAlreadySubmitted: existingApp?.status === "submitted",
+      });
+
+      if (!manualAccess.allowed) {
+        return NextResponse.json(
+          {
+            error: manualAccess.error,
+            code: manualAccess.code,
+            requiredTier: manualAccess.requiredTier,
+          },
+          { status: manualAccess.httpStatus || 403 }
+        );
+      }
+
       const nowIso = new Date().toISOString();
       let applicationId = existingApp?.id;
 
@@ -159,6 +226,20 @@ export async function POST(req: NextRequest) {
           return NextResponse.json({ error: appError.message }, { status: 500 });
         }
         applicationId = application.id;
+      }
+
+      if (manualAccess.shouldIncrementQuota) {
+        try {
+          const adminSupabase = createAdminClient();
+          const { error: incErr } = await adminSupabase.rpc("increment_daily_manual_apply", {
+            p_user_id: user.id,
+          });
+          if (incErr) {
+            console.warn("[JobApply] Warning incrementing manual apply quota:", incErr.message);
+          }
+        } catch (rpcErr: any) {
+          console.warn("[JobApply] Error calling increment_daily_manual_apply:", rpcErr?.message);
+        }
       }
 
       if (jobId) {
@@ -249,25 +330,10 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    const [
-      { data: subData },
-      { count: userResumeCount },
-      { data: usageRows },
-      { count: inFlightCount },
-      quotas,
-    ] = await Promise.all([
-      supabase
-        .from("subscriptions")
-        .select("status, plan_id, daily_ai_applies_count, daily_usage_date")
-        .eq("user_id", user.id)
-        .maybeSingle(),
+    const [{ count: userResumeCount }, { count: inFlightCount }] = await Promise.all([
       supabase
         .from("resumes")
         .select("id", { count: "exact", head: true })
-        .eq("user_id", user.id),
-      supabase
-        .from("user_daily_usage")
-        .select("usage_date, ai_applies_count")
         .eq("user_id", user.id),
       supabase
         .from("job_applications")
@@ -275,10 +341,8 @@ export async function POST(req: NextRequest) {
         .eq("user_id", user.id)
         .eq("application_type", "automated")
         .in("status", [...IN_FLIGHT_APPLICATION_STATUSES]),
-      getCachedSystemQuotas(),
     ]);
 
-    const tier = resolvePlanTier(subData?.plan_id, subData?.status);
     const activeInFlight = inFlightCount || 0;
 
     if (activeInFlight >= MAX_CONCURRENT_INFLIGHT_PER_USER) {
@@ -291,89 +355,30 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Check 1: Resume limits
-    const totalResumes = userResumeCount || 0;
-    if (tier === "free" && totalResumes > quotas.free_max_resumes) {
-      return NextResponse.json(
-        {
-          error: `You have exceeded the ${quotas.free_max_resumes} resume limit on the Starter plan. Please upgrade to Job Hunter Pro ($${PLAN_PRICING_MONTHLY_USD.pro}/mo) to continue with AI applies.`,
-          code: "RESUME_LIMIT_EXCEEDED",
-          requiredTier: "pro",
-        },
-        { status: 403 }
-      );
-    }
-    if (tier === "pro" && totalResumes > quotas.pro_max_resumes) {
-      return NextResponse.json(
-        {
-          error: `You have exceeded the ${quotas.pro_max_resumes} resume limit on the Pro plan. Please upgrade to Career Accelerator ($${PLAN_PRICING_MONTHLY_USD.unlimited}/mo) to continue with AI applies.`,
-          code: "RESUME_LIMIT_EXCEEDED",
-          requiredTier: "unlimited",
-        },
-        { status: 403 }
-      );
-    }
-
-    // Check 2: AI Apply quota (accounting for active in-flight runs to prevent concurrent bypass)
-    const freeMaxApplies = quotas.free_daily_ai_applies;
-    const proMaxApplies = quotas.pro_daily_ai_applies;
-    const unlimitedMaxApplies = quotas.unlimited_daily_ai_applies;
-
-    const today = new Date().toISOString().split("T")[0];
-    const usageDateStr = subData?.daily_usage_date
-      ? String(subData.daily_usage_date).split("T")[0]
-      : null;
-    const subTodayCount =
-      usageDateStr === today && typeof subData?.daily_ai_applies_count === "number"
-        ? subData.daily_ai_applies_count
-        : 0;
-
-    const allUsageRows = usageRows || [];
-    const todayRowCount =
-      allUsageRows.find((r) => String(r.usage_date).split("T")[0] === today)
-        ?.ai_applies_count || 0;
-    const appliesUsedToday = Math.max(subTodayCount, todayRowCount);
-    const lifetimeTrialAppliesUsed = Math.max(
-      allUsageRows.reduce((sum, r) => sum + (r.ai_applies_count || 0), 0),
-      subTodayCount
-    );
-
     // Exclude current existingApp from activeInFlight if retrying a needs_info row
     const otherInFlight =
       existingApp && existingApp.status === "needs_info"
         ? Math.max(0, activeInFlight - 1)
         : activeInFlight;
 
-    if (tier === "free" && lifetimeTrialAppliesUsed + otherInFlight >= freeMaxApplies) {
-      return NextResponse.json(
-        {
-          error: `You have used your ${freeMaxApplies} free trial AI applications! Upgrade to Job Hunter Pro ($${PLAN_PRICING_MONTHLY_USD.pro}/mo) for ${proMaxApplies} applications every day.`,
-          code: "DAILY_LIMIT_EXCEEDED",
-          requiredTier: "pro",
-        },
-        { status: 403 }
-      );
-    }
+    const autoAccess = evaluateJobApplicationAccess({
+      tier,
+      applicationType: "automated",
+      quotas,
+      aiAppliesUsedToday,
+      manualAppliesUsedToday,
+      otherInFlightAutomated: otherInFlight,
+      totalResumes: userResumeCount || 0,
+    });
 
-    if (tier === "pro" && appliesUsedToday + otherInFlight >= proMaxApplies) {
+    if (!autoAccess.allowed) {
       return NextResponse.json(
         {
-          error: `You have reached your daily limit of ${proMaxApplies} AI applications on the Pro plan. Upgrade to Career Accelerator ($${PLAN_PRICING_MONTHLY_USD.unlimited}/mo) for ${unlimitedMaxApplies} applications per day!`,
-          code: "DAILY_LIMIT_EXCEEDED",
-          requiredTier: "unlimited",
+          error: autoAccess.error,
+          code: autoAccess.code,
+          requiredTier: autoAccess.requiredTier,
         },
-        { status: 403 }
-      );
-    }
-
-    if (tier === "unlimited" && appliesUsedToday + otherInFlight >= unlimitedMaxApplies) {
-      return NextResponse.json(
-        {
-          error: `You have reached your daily fair-use limit of ${unlimitedMaxApplies} AI applications. Your quota will reset tonight at midnight UTC!`,
-          code: "DAILY_LIMIT_EXCEEDED",
-          requiredTier: "unlimited",
-        },
-        { status: 429 }
+        { status: autoAccess.httpStatus || 403 }
       );
     }
 

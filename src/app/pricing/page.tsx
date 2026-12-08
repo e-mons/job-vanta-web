@@ -40,8 +40,10 @@ export default function PricingPage() {
   const router = useRouter();
   const {
     createCheckoutSession,
+    changePlan,
     validatePromoCode,
     fetchSubscription,
+    dodoSubscriptionId,
     isLoading,
     error: subError,
     getPlanTier,
@@ -91,11 +93,21 @@ export default function PricingPage() {
     setPromoError(null);
     setValidatingPromo(true);
     try {
-      const targetProductId =
+      const primaryProductId =
         resumeCheckoutPlan === 'unlimited'
           ? PLAN_PRODUCT_IDS.unlimited.live
           : PLAN_PRODUCT_IDS.pro.live;
-      const result = await validatePromoCode(cleaned, targetProductId);
+      const alternateProductId =
+        primaryProductId === PLAN_PRODUCT_IDS.pro.live
+          ? PLAN_PRODUCT_IDS.unlimited.live
+          : PLAN_PRODUCT_IDS.pro.live;
+
+      let result = await validatePromoCode(cleaned, primaryProductId);
+      // If promo is scoped exclusively to the other paid plan (e.g. Accelerator-only), validate against it automatically
+      if (!result.valid && (result as any)?.reason === 'plan_mismatch') {
+        result = await validatePromoCode(cleaned, alternateProductId);
+      }
+
       if (!result.valid || !result.code) {
         setAppliedPromo(null);
         setPromoError(result.error || 'Promo code is invalid or expired.');
@@ -127,6 +139,18 @@ export default function PricingPage() {
       return;
     }
 
+    // Active Dodo subscriber switching between Pro <-> Accelerator uses prorated changePlan (no double-bill)
+    if (currentTier !== 'free' && currentTier !== plan.id && dodoSubscriptionId) {
+      try {
+        const res = await changePlan(plan.priceId, appliedPromo?.code);
+        toast.success(res.message || `Switched to ${plan.name}!`);
+        router.push('/dashboard/billing');
+      } catch (err: any) {
+        toast.error(err?.message || 'Could not switch subscription plan.');
+      }
+      return;
+    }
+
     const redirectFromUrl = typeof window !== 'undefined'
       ? new URLSearchParams(window.location.search).get('redirect')
       : null;
@@ -149,12 +173,12 @@ export default function PricingPage() {
 
   const faqs = [
     {
-      q: `How do the ${DEFAULT_SYSTEM_QUOTAS.free_daily_ai_applies} Free Auto-Applies work?`,
-      a: `When you sign up, you instantly get ${DEFAULT_SYSTEM_QUOTAS.free_daily_ai_applies} lifetime trial automated job applications completely free without entering a credit card. Pick any job opportunity, choose your resume, and our AI browser agent will fill the application for you so you can experience hands-free applying.`
+      q: "What can I do on the Free Starter plan vs Paid plans?",
+      a: "On Starter (Free), you can build 1 ATS-optimized master resume, browse unlimited verified jobs, inspect AI Compatibility Scores, and try 1 Prepare Me interview session. To apply for jobs—either manually or with 1-Tap AI Auto-Apply—choose Job Hunter Pro ($19/mo) or Career Accelerator ($49/mo)."
     },
     {
       q: "Why are there daily limits instead of unlimited applies all in one minute?",
-      a: `Our daily limits (${DEFAULT_SYSTEM_QUOTAS.pro_daily_ai_applies}/day for Pro and ${DEFAULT_SYSTEM_QUOTAS.unlimited_daily_ai_applies}/day for Accelerator) are carefully designed to protect you from being flagged or spam-filtered by employer applicant tracking systems (ATS like Greenhouse, Lever, and Workday). Pacing submissions naturally gives you up to ${(DEFAULT_SYSTEM_QUOTAS.unlimited_daily_ai_applies * 30).toLocaleString()} high-converting applications every month while maximizing interview callback rates.`
+      a: `Our daily AI limits (${DEFAULT_SYSTEM_QUOTAS.pro_daily_ai_applies}/day for Pro and ${DEFAULT_SYSTEM_QUOTAS.unlimited_daily_ai_applies}/day for Accelerator) protect you from being flagged or spam-filtered by employer applicant tracking systems (ATS like Greenhouse, Lever, and Workday). Pro also includes ${DEFAULT_SYSTEM_QUOTAS.pro_daily_manual_applies} manual applications/day, while Accelerator includes unlimited manual applications.`
     },
     {
       q: "What is 'Prepare Me' Job-Specific Interview Coaching?",
@@ -162,7 +186,7 @@ export default function PricingPage() {
     },
     {
       q: "Can I cancel or change my plan anytime?",
-      a: "Yes! There are zero long-term contracts. You can cancel, upgrade, or downgrade anytime directly from your billing dashboard with 1 click. If you cancel, your benefits stay active until the end of your billing cycle."
+      a: "Yes! There are zero long-term contracts. You can cancel, upgrade, or downgrade anytime directly from your billing dashboard with 1 click. Upgrading between Pro and Accelerator switches your active subscription in place with prorated billing—never creating a duplicate charge. If you cancel, your benefits stay active until the end of your billing cycle."
     },
     {
       q: "What payment methods do you accept?",
@@ -200,7 +224,7 @@ export default function PricingPage() {
             </h1>
 
             <p className="text-base sm:text-lg text-slate-600 font-medium leading-relaxed max-w-2xl mx-auto">
-              No hidden fees, no confusing credits, and no tricky traps. Start for free with 3 automated applies, or upgrade to land interviews on autopilot.
+              No hidden fees, no confusing credits, and no tricky traps. Build your resume and explore matched roles for free, then pick Pro or Accelerator to apply for jobs on autopilot.
             </p>
 
             {/* Trust Highlights */}
@@ -378,12 +402,22 @@ export default function PricingPage() {
                       </div>
                       <div className="flex items-center justify-between text-xs">
                         <span className="font-bold text-slate-500">AI Auto-Applies:</span>
-                        <span className={`font-black ${isPro || isAccelerator ? "text-blue-600" : "text-slate-900"}`}>
+                        <span className={`font-black ${isPro || isAccelerator ? "text-blue-600" : "text-slate-500"}`}>
                           {isAccelerator
                             ? `${DEFAULT_SYSTEM_QUOTAS.unlimited_daily_ai_applies} / day (~${(DEFAULT_SYSTEM_QUOTAS.unlimited_daily_ai_applies * 30).toLocaleString()}/mo)`
                             : isPro
                             ? `${DEFAULT_SYSTEM_QUOTAS.pro_daily_ai_applies} / day (~${(DEFAULT_SYSTEM_QUOTAS.pro_daily_ai_applies * 30).toLocaleString()}/mo)`
-                            : `${DEFAULT_SYSTEM_QUOTAS.free_daily_ai_applies} Free Trial Applies`}
+                            : "Paid plan required"}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-bold text-slate-500">Manual Applies:</span>
+                        <span className={`font-black ${isPro || isAccelerator ? "text-emerald-600" : "text-slate-500"}`}>
+                          {isAccelerator
+                            ? "Unlimited"
+                            : isPro
+                            ? `${DEFAULT_SYSTEM_QUOTAS.pro_daily_manual_applies} / day`
+                            : "Paid plan required"}
                         </span>
                       </div>
                       <div className="flex items-center justify-between text-xs">
@@ -478,9 +512,15 @@ export default function PricingPage() {
                     </tr>
                     <tr>
                       <td className="py-4 px-6 font-bold text-slate-900">AI 1-Tap Auto-Applies</td>
-                      <td className="py-4 px-6 text-center text-slate-600">{DEFAULT_SYSTEM_QUOTAS.free_daily_ai_applies} Total (Lifetime Trial)</td>
+                      <td className="py-4 px-6 text-center text-slate-400">0 (Upgrade to apply)</td>
                       <td className="py-4 px-6 text-center font-bold text-blue-600">{DEFAULT_SYSTEM_QUOTAS.pro_daily_ai_applies} / Day (~{(DEFAULT_SYSTEM_QUOTAS.pro_daily_ai_applies * 30).toLocaleString()}/mo)</td>
                       <td className="py-4 px-6 text-center font-bold text-purple-600">{DEFAULT_SYSTEM_QUOTAS.unlimited_daily_ai_applies} / Day (~{(DEFAULT_SYSTEM_QUOTAS.unlimited_daily_ai_applies * 30).toLocaleString()}/mo)</td>
+                    </tr>
+                    <tr>
+                      <td className="py-4 px-6 font-bold text-slate-900">Manual Job Applies &amp; Tracking</td>
+                      <td className="py-4 px-6 text-center text-slate-400">0 (Upgrade to apply)</td>
+                      <td className="py-4 px-6 text-center font-bold text-blue-600">{DEFAULT_SYSTEM_QUOTAS.pro_daily_manual_applies} / Day</td>
+                      <td className="py-4 px-6 text-center font-bold text-purple-600">Unlimited</td>
                     </tr>
                     <tr>
                       <td className="py-4 px-6 font-bold text-slate-900">Verified Job Searches</td>

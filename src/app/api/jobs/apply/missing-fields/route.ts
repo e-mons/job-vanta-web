@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/utils/supabase/server";
 import { inngest } from "@/inngest/client";
 import { MissingFieldsRequestSchema } from "@/services/automation/applyHelpers";
+import { resolvePlanTier } from "@/config/planCatalog";
 import { assertAIEnabled, isAIKillSwitchError } from "@/utils/systemGuard";
 import { createUserRateLimiter } from "@/utils/resumeEditorAi";
 import { notifyApplicationStatus } from "@/utils/applicationNotifications";
@@ -31,6 +32,26 @@ export async function POST(req: NextRequest) {
     }
 
     await assertAIEnabled();
+
+    // Re-verify active paid subscription before resuming automated submission
+    const { data: subData } = await supabase
+      .from("subscriptions")
+      .select("plan_id, status, current_period_end")
+      .eq("user_id", user.id)
+      .maybeSingle();
+
+    const tier = resolvePlanTier(subData?.plan_id, subData?.status, subData?.current_period_end);
+    if (tier === "free") {
+      return NextResponse.json(
+        {
+          error:
+            "An active paid subscription is required to submit automated applications. Please choose a plan to continue.",
+          code: "SUBSCRIPTION_REQUIRED",
+          requiredTier: "pro",
+        },
+        { status: 403 }
+      );
+    }
 
     const rawBody = await req.json().catch(() => null);
     const parsed = MissingFieldsRequestSchema.safeParse(rawBody);

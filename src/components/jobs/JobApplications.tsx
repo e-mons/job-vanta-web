@@ -39,6 +39,8 @@ import {
 } from "lucide-react";
 import { format } from "date-fns";
 import MissingFieldsModal from "./MissingFieldsModal";
+import UpgradeModal from "@/components/shared/UpgradeModal";
+import { useSubscriptionStore } from "@/store/useSubscription";
 import { toast } from "sonner";
 import {
   FormFieldDefinition,
@@ -166,6 +168,10 @@ export default function JobApplications() {
   const [missingModalCompany, setMissingModalCompany] = useState<string>("");
 
   // Log External Application Modal State
+  const { getPlanTier, fetchUsage } = useSubscriptionStore();
+  const planTier = getPlanTier();
+  const [isUpgradeModalOpen, setIsUpgradeModalOpen] = useState(false);
+  const [upgradeReason, setUpgradeReason] = useState("");
   const [isLogModalOpen, setIsLogModalOpen] = useState(false);
   const [isLoggingApp, setIsLoggingApp] = useState(false);
   const [logForm, setLogForm] = useState({
@@ -440,8 +446,17 @@ export default function JobApplications() {
         }),
       });
       const json = await res.json();
-      if (!res.ok) throw new Error(json.error || "Failed to log application");
+      if (!res.ok) {
+        if (json.code === "SUBSCRIPTION_REQUIRED" || json.code === "DAILY_MANUAL_LIMIT_EXCEEDED") {
+          setIsLogModalOpen(false);
+          setUpgradeReason(json.error);
+          setIsUpgradeModalOpen(true);
+          return;
+        }
+        throw new Error(json.error || "Failed to log application");
+      }
 
+      fetchUsage();
       setApplications((cur) => [json.data as Application, ...cur]);
       setIsLogModalOpen(false);
       setLogForm({
@@ -714,7 +729,16 @@ export default function JobApplications() {
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => setIsLogModalOpen(true)}
+              onClick={() => {
+                if (planTier === "free") {
+                  setUpgradeReason(
+                    "Choose Job Hunter Pro or Career Accelerator to apply for jobs and log applications in your CRM."
+                  );
+                  setIsUpgradeModalOpen(true);
+                  return;
+                }
+                setIsLogModalOpen(true);
+              }}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-black transition-colors cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
@@ -1641,6 +1665,15 @@ export default function JobApplications() {
         onSuccess={() => {
           fetchApplications();
         }}
+      />
+
+      <UpgradeModal
+        isOpen={isUpgradeModalOpen}
+        onClose={() => setIsUpgradeModalOpen(false)}
+        targetTier={planTier === "free" ? "pro" : "unlimited"}
+        featureContext={planTier === "free" ? "apply_required" : "manual_apply_limit"}
+        reason={upgradeReason}
+        returnPath="/applications"
       />
     </div>
   );

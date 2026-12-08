@@ -16,44 +16,27 @@ function PaymentCallbackContent() {
   const searchParams = useSearchParams();
   const router = useRouter();
   const [redirectUrl, setRedirectUrl] = useState<string | null>(null);
+  const [isPortalReturn, setIsPortalReturn] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string>(
     "Verifying your payment and updating your account..."
   );
 
   useEffect(() => {
     let isMounted = true;
+    let mobileTimer: ReturnType<typeof setTimeout> | null = null;
+
     const rawMobileLink = searchParams.get("redirect_to_mobile");
     const mobileLink = isSafeMobileDeepLink(rawMobileLink) ? rawMobileLink.trim() : null;
+    const portalReturn = searchParams.get("portal_return") === "1";
     const webRedirect = searchParams.get("redirect");
     const paymentId = searchParams.get("payment_id");
     const subscriptionId = searchParams.get("subscription_id");
 
+    setIsPortalReturn(portalReturn);
+
     const processCallback = async () => {
-      let verifiedStatus: string | null = null;
-      try {
-        const res = await fetch("/api/dodopayments/verify", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            paymentId: paymentId || undefined,
-            subscriptionId: subscriptionId || undefined,
-          }),
-        });
-        const data = await res.json().catch(() => ({}));
-        verifiedStatus = data?.status || null;
-
-        if (typeof window !== "undefined") {
-          const { useSubscriptionStore } = await import("@/store/useSubscription");
-          await useSubscriptionStore.getState().fetchSubscription();
-          await useSubscriptionStore.getState().fetchUsage();
-        }
-      } catch (err) {
-        console.warn("[PaymentCallback] Verification check completed:", err);
-      }
-
-      if (!isMounted) return;
-
-      // 2. Strict allowlisted mobile deep-link redirection
+      // 1. Mobile deep-link bounce: hand payment/subscription IDs cleanly back to the authenticated mobile app
+      //    so mobile verifies with its Bearer JWT instead of relying on cookie-less in-app browser sessions.
       if (mobileLink) {
         let finalMobileUrl = mobileLink;
         if (paymentId && !finalMobileUrl.includes("payment_id=")) {
@@ -64,16 +47,53 @@ function PaymentCallbackContent() {
           const sep = finalMobileUrl.includes("?") ? "&" : "?";
           finalMobileUrl = `${finalMobileUrl}${sep}subscription_id=${encodeURIComponent(subscriptionId)}`;
         }
+        if (portalReturn && !finalMobileUrl.includes("portal_return=")) {
+          const sep = finalMobileUrl.includes("?") ? "&" : "?";
+          finalMobileUrl = `${finalMobileUrl}${sep}portal_return=1`;
+        }
 
+        if (!isMounted) return;
         setRedirectUrl(finalMobileUrl);
-        setStatusMessage("Redirecting back to the JobVanta app...");
+        setStatusMessage(
+          portalReturn
+            ? "Returning to the JobVanta app to refresh your billing status..."
+            : "Returning to the JobVanta app to confirm and activate your subscription..."
+        );
 
-        const timer = setTimeout(() => {
+        mobileTimer = setTimeout(() => {
           window.location.replace(finalMobileUrl);
-        }, 1200);
-
-        return () => clearTimeout(timer);
+        }, 900);
+        return;
       }
+
+      // 2. Web checkout verification (authenticated via session cookies)
+      let verifiedStatus: string | null = null;
+      if (!portalReturn) {
+        try {
+          const res = await fetch("/api/dodopayments/verify", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              paymentId: paymentId || undefined,
+              subscriptionId: subscriptionId || undefined,
+            }),
+          });
+          if (res.ok) {
+            const data = await res.json().catch(() => ({}));
+            verifiedStatus = data?.status || null;
+          }
+
+          if (typeof window !== "undefined") {
+            const { useSubscriptionStore } = await import("@/store/useSubscription");
+            await useSubscriptionStore.getState().fetchSubscription();
+            await useSubscriptionStore.getState().fetchUsage();
+          }
+        } catch (err) {
+          console.warn("[PaymentCallback] Verification check completed:", err);
+        }
+      }
+
+      if (!isMounted) return;
 
       // 3. Handle web redirection with strict open-redirect defense
       let target = webRedirect || "/dashboard/billing";
@@ -81,17 +101,21 @@ function PaymentCallbackContent() {
         target = "/dashboard/billing";
       }
 
+      if (portalReturn) {
+        router.replace(target);
+        return;
+      }
+
       const separator = target.includes("?") ? "&" : "?";
-      const flag =
-        verifiedStatus === "synced" || verifiedStatus === "already_active"
-          ? "payment=success"
-          : "payment=pending";
+      const isConfirmed =
+        verifiedStatus === "synced" || verifiedStatus === "already_active";
+      const flag = isConfirmed ? "payment=success" : "payment=pending";
       const finalUrl = `${target}${separator}${flag}`;
 
       setStatusMessage(
-        flag === "payment=success"
-          ? "Payment confirmed! Returning to your session..."
-          : "Returning to your billing dashboard..."
+        isConfirmed
+          ? "Subscription confirmed! Returning to your workspace..."
+          : "Payment verification is still syncing. Returning to your billing dashboard..."
       );
       router.replace(finalUrl);
     };
@@ -100,6 +124,7 @@ function PaymentCallbackContent() {
 
     return () => {
       isMounted = false;
+      if (mobileTimer) clearTimeout(mobileTimer);
     };
   }, [searchParams, router]);
 
@@ -114,7 +139,7 @@ function PaymentCallbackContent() {
       <div className="flex min-h-screen items-center justify-center bg-slate-950 text-white selection:bg-blue-600 p-6">
         <div className="relative w-full max-w-md rounded-3xl border border-slate-800 bg-slate-900/60 p-8 text-center backdrop-blur-xl shadow-2xl">
           <div className="h-10 w-10 animate-spin rounded-full border-4 border-blue-500 border-t-transparent mx-auto"></div>
-          <h2 className="mt-5 text-xl font-bold text-white">Updating Subscription</h2>
+          <h2 className="mt-5 text-xl font-bold text-white">Verifying Subscription</h2>
           <p className="mt-2 text-slate-400 text-sm font-medium">{statusMessage}</p>
         </div>
       </div>
@@ -128,7 +153,7 @@ function PaymentCallbackContent() {
       <div className="relative w-full max-w-md rounded-3xl border border-slate-800 bg-slate-900/60 p-8 text-center backdrop-blur-xl shadow-2xl">
         <div className="mx-auto flex h-20 w-20 items-center justify-center rounded-2xl bg-blue-500/10 border border-blue-500/20 text-blue-500 mb-6">
           <svg
-            className="h-10 w-10 animate-[bounce_1s_infinite]"
+            className="h-10 w-10"
             fill="none"
             stroke="currentColor"
             viewBox="0 0 24 24"
@@ -144,13 +169,13 @@ function PaymentCallbackContent() {
         </div>
 
         <h1 className="text-2xl font-black tracking-tight text-white mb-2">
-          Payment Successful!
+          {isPortalReturn ? "Return to JobVanta" : "Finalizing Your Subscription"}
         </h1>
 
         <p className="text-slate-400 text-sm font-medium leading-relaxed mb-8 px-4">
-          Your transaction is complete. We are redirecting you back to the{" "}
-          <span className="text-blue-400 font-bold">JobVanta</span> mobile app to activate your
-          premium features.
+          {isPortalReturn
+            ? "We are returning you to the JobVanta mobile app to refresh your billing status."
+            : "We are returning you to the JobVanta mobile app to confirm your payment and activate your subscription."}
         </p>
 
         <button
@@ -189,7 +214,7 @@ export default function PaymentCallbackPage() {
         <div className="flex min-h-screen items-center justify-center bg-slate-900 text-white">
           <div className="text-center">
             <div className="h-8 w-8 animate-spin rounded-full border-4 border-blue-500 border-t-transparent mx-auto"></div>
-            <p className="mt-4 text-slate-400 font-medium">Processing your payment...</p>
+            <p className="mt-4 text-slate-400 font-medium">Processing your return...</p>
           </div>
         </div>
       }

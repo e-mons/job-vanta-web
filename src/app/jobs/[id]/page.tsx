@@ -47,11 +47,9 @@ export default function JobDetailsPage() {
   const { id } = params;
   const { selectedJob, savedJobIds, saveJob, unsaveJob, fetchSavedJobs, setSelectedJob } = useJobStore();
   const { userResumes, fetchUserResumes } = useResumeStore();
-  const { isPremium, getPlanTier, usage, fetchUsage } = useSubscriptionStore();
+  const { getPlanTier, fetchSubscription, fetchUsage } = useSubscriptionStore();
   const planTier = getPlanTier();
-  const isFreeLimitReached =
-    planTier === "free" &&
-    (usage?.usage?.aiAppliesRemainingToday === 0 || (usage?.usage?.aiAppliesUsedToday ?? 0) >= 3);
+  const isFreePlan = planTier === "free";
   const [isTogglingSave, setIsTogglingSave] = useState(false);
   const [selectedResume, setSelectedResume] = useState<UserResume | null>(null);
   const [isApplyModalOpen, setIsApplyModalOpen] = useState(false);
@@ -184,15 +182,22 @@ export default function JobDetailsPage() {
   const searchParams = useSearchParams();
   useEffect(() => {
     const applyJobIdParam = searchParams.get('openApplyModal');
+    const paymentStatus = searchParams.get('payment');
     if (applyJobIdParam && selectedJob && selectedJob.id === applyJobIdParam) {
-      setIsApplyModalOpen(true);
-      // Clean URL to prevent re-opening on refresh
-      const newUrl = new URL(window.location.href);
-      newUrl.searchParams.delete('openApplyModal');
-      newUrl.searchParams.delete('payment');
-      window.history.replaceState({}, '', newUrl.toString());
+      (async () => {
+        await fetchSubscription();
+        await fetchUsage();
+        if (paymentStatus === 'success') {
+          toast.success('Subscription active! You can now submit your application.');
+        }
+        setIsApplyModalOpen(true);
+        const newUrl = new URL(window.location.href);
+        newUrl.searchParams.delete('openApplyModal');
+        newUrl.searchParams.delete('payment');
+        window.history.replaceState({}, '', newUrl.toString());
+      })();
     }
-  }, [searchParams, selectedJob]);
+  }, [searchParams, selectedJob, fetchSubscription, fetchUsage]);
 
   const handleTailorResume = () => {
     if (!selectedJob) return;
@@ -247,6 +252,10 @@ export default function JobDetailsPage() {
 
   const handleEmailApply = () => {
     if (!selectedJob) return;
+    if (isFreePlan) {
+      setIsUpgradeModalOpen(true);
+      return;
+    }
     const emailDraft = buildJobApplicationEmail(selectedJob, selectedResume);
     if (!emailDraft.isVerifiedRecipient) {
       toast.info(
@@ -509,10 +518,10 @@ export default function JobDetailsPage() {
                 </div>
 
                 <div className="space-y-3">
-                  {/* ⚡ 1-Tap Auto Apply (honors Starter 3 free trial applies!) */}
+                  {/* ⚡ 1-Tap Auto Apply / Manual Apply (Paid Subscription Required) */}
                   <button 
                     onClick={() => {
-                      if (isFreeLimitReached) {
+                      if (isFreePlan) {
                         setIsUpgradeModalOpen(true);
                       } else {
                         setIsApplyModalOpen(true);
@@ -521,7 +530,7 @@ export default function JobDetailsPage() {
                     className="w-full py-4 px-5 rounded-2xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white font-black text-sm shadow-xl shadow-blue-600/30 transition-all hover:scale-[1.01] active:scale-[0.99] flex items-center justify-center gap-2 cursor-pointer"
                   >
                     <Zap className="w-4 h-4 fill-white" />
-                    <span>1-Tap Auto Apply with AI</span>
+                    <span>{isFreePlan ? "Subscribe to Apply Now" : "1-Tap Auto Apply with AI"}</span>
                   </button>
 
                   {/* Tailor Resume Direct Button */}
@@ -560,18 +569,29 @@ export default function JobDetailsPage() {
                     <span>Practice Tailored Interview Questions &rarr;</span>
                   </Link>
 
-                  {/* Subtle External Link */}
+                  {/* External Employer Link (Gated for Free Plan) */}
                   {applyUrl && (
                     <div className="pt-2 text-center">
-                      <a 
-                        href={applyUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-400 hover:text-slate-700 transition-colors"
-                      >
-                        <span>Open on official employer board</span>
-                        <ExternalLink className="w-3 h-3" />
-                      </a>
+                      {isFreePlan ? (
+                        <button
+                          type="button"
+                          onClick={() => setIsUpgradeModalOpen(true)}
+                          className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-400 hover:text-blue-600 transition-colors cursor-pointer"
+                        >
+                          <span>Open on official employer board</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </button>
+                      ) : (
+                        <a 
+                          href={applyUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-400 hover:text-slate-700 transition-colors"
+                        >
+                          <span>Open on official employer board</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      )}
                     </div>
                   )}
                 </div>
@@ -611,7 +631,9 @@ export default function JobDetailsPage() {
         isOpen={isUpgradeModalOpen}
         onClose={() => setIsUpgradeModalOpen(false)}
         targetTier="pro"
-        reason="Upgrade to Pro to unlock 1-Tap AI Auto Apply!"
+        featureContext="apply_required"
+        reason="Choose a paid subscription plan (Job Hunter Pro or Career Accelerator) to apply for jobs manually or with AI Auto-Apply."
+        returnPath={`/jobs/${selectedJob.id}?openApplyModal=${selectedJob.id}`}
       />
 
       <MobileBottomNav />

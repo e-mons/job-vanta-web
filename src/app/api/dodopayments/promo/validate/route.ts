@@ -83,6 +83,27 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    // Prevent showing a promo code as usable if this user already redeemed it
+    if (promo?.id) {
+      const { data: priorRedemption } = await adminSupabase
+        .from("promo_redemptions")
+        .select("id")
+        .eq("promo_code_id", promo.id)
+        .eq("user_id", user.id)
+        .maybeSingle();
+
+      if (priorRedemption) {
+        return NextResponse.json(
+          {
+            valid: false,
+            reason: "already_redeemed",
+            error: "You have already redeemed this promo code.",
+          },
+          { status: 200 }
+        );
+      }
+    }
+
     return NextResponse.json(result);
   } catch (err: any) {
     console.error("[Promo Validate] Exception:", err?.message || err);

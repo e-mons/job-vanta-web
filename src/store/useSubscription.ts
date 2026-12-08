@@ -15,15 +15,20 @@ export type SubscriptionStatus =
 export interface UserDailyUsage {
   planTier: 'free' | 'pro' | 'unlimited';
   planName: string;
+  canApply?: boolean;
   subscription: {
     status: string;
     planId: string | null;
     currentPeriodEnd: string | null;
+    cancelAtPeriodEnd?: boolean;
+    paymentProvider?: string | null;
     dodoCustomerId: string | null;
+    dodoSubscriptionId?: string | null;
   };
   limits: {
     resumes: number | 'unlimited';
     dailyAIApplies: number | 'unlimited';
+    dailyManualApplies?: number | 'unlimited';
     prepareMe: boolean;
     freeInterviewSessions?: number | 'unlimited';
   };
@@ -32,6 +37,8 @@ export interface UserDailyUsage {
     resumesRemaining: number | 'unlimited';
     aiAppliesUsedToday: number;
     aiAppliesRemainingToday: number | 'unlimited';
+    manualAppliesUsedToday?: number;
+    manualAppliesRemainingToday?: number | 'unlimited';
     aiAppliesLifetimeUsed?: number;
     freeInterviewSessionsUsed?: number;
     freeInterviewSessionsRemaining?: number | 'unlimited';
@@ -42,6 +49,9 @@ export interface UserDailyUsage {
     freeDailyApplies: number;
     proDailyApplies: number;
     unlimitedDailyApplies?: number;
+    freeDailyManualApplies?: number;
+    proDailyManualApplies?: number;
+    unlimitedDailyManualApplies?: number;
     freeMaxResumes: number;
     proMaxResumes: number;
     freeAppliesResetMode?: 'lifetime_trial' | 'daily';
@@ -58,12 +68,27 @@ export interface PromoValidationResponse {
   error?: string;
 }
 
+export interface ChangePlanResponse {
+  success: boolean;
+  planId?: string;
+  planName?: string;
+  status?: string;
+  cancelAtPeriodEnd?: boolean;
+  currentPeriodEnd?: string | null;
+  message?: string;
+  error?: string;
+  code?: string;
+}
+
 interface SubscriptionState {
   status: SubscriptionStatus;
   planId: string | null;
   isLoading: boolean;
   error: string | null;
   currentPeriodEnd: string | null;
+  cancelAtPeriodEnd: boolean;
+  paymentProvider: string | null;
+  dodoSubscriptionId: string | null;
   usage: UserDailyUsage | null;
   fetchSubscription: () => Promise<void>;
   fetchUsage: () => Promise<UserDailyUsage | null>;
@@ -75,7 +100,8 @@ interface SubscriptionState {
     redirectPath?: string,
     discountCode?: string
   ) => Promise<void>;
-  openCustomerPortal: () => Promise<string | null>;
+  changePlan: (productId: string, discountCode?: string) => Promise<ChangePlanResponse>;
+  openCustomerPortal: (returnUrl?: string) => Promise<string | null>;
   verifyAndSync: (paymentId?: string, subscriptionId?: string) => Promise<string>;
   reset: () => void;
 }
@@ -86,6 +112,9 @@ export const useSubscriptionStore = create<SubscriptionState>((set, get) => ({
   isLoading: false,
   error: null,
   currentPeriodEnd: null,
+  cancelAtPeriodEnd: false,
+  paymentProvider: null,
+  dodoSubscriptionId: null,
   usage: null,
 
   fetchSubscription: async () => {
@@ -97,13 +126,24 @@ export const useSubscriptionStore = create<SubscriptionState>((set, get) => ({
         data: { user },
       } = await supabase.auth.getUser();
       if (!user) {
-        set({ status: 'none', planId: null, currentPeriodEnd: null, usage: null, isLoading: false });
+        set({
+          status: 'none',
+          planId: null,
+          currentPeriodEnd: null,
+          cancelAtPeriodEnd: false,
+          paymentProvider: null,
+          dodoSubscriptionId: null,
+          usage: null,
+          isLoading: false,
+        });
         return;
       }
 
       const { data, error } = await supabase
         .from('subscriptions')
-        .select('status, plan_id, current_period_end')
+        .select(
+          'status, plan_id, current_period_end, cancel_at_period_end, payment_provider, dodo_subscription_id'
+        )
         .eq('user_id', user.id)
         .maybeSingle();
 
@@ -114,6 +154,9 @@ export const useSubscriptionStore = create<SubscriptionState>((set, get) => ({
           status: (data.status || 'none') as SubscriptionStatus,
           planId: data.plan_id,
           currentPeriodEnd: data.current_period_end,
+          cancelAtPeriodEnd: Boolean(data.cancel_at_period_end),
+          paymentProvider: data.payment_provider || null,
+          dodoSubscriptionId: data.dodo_subscription_id || null,
           isLoading: false,
         });
       } else {
@@ -121,6 +164,9 @@ export const useSubscriptionStore = create<SubscriptionState>((set, get) => ({
           status: 'none',
           planId: null,
           currentPeriodEnd: null,
+          cancelAtPeriodEnd: false,
+          paymentProvider: null,
+          dodoSubscriptionId: null,
           isLoading: false,
         });
       }
@@ -150,9 +196,9 @@ export const useSubscriptionStore = create<SubscriptionState>((set, get) => ({
   },
 
   getPlanTier: () => {
-    const { status, planId, usage } = get();
+    const { status, planId, currentPeriodEnd, usage } = get();
     if (usage?.planTier) return usage.planTier;
-    return resolvePlanTier(planId, status);
+    return resolvePlanTier(planId, status, currentPeriodEnd);
   },
 
   validatePromoCode: async (code: string, productId: string) => {
@@ -195,7 +241,9 @@ export const useSubscriptionStore = create<SubscriptionState>((set, get) => ({
         if (user) {
           const { data } = await supabase
             .from('subscriptions')
-            .select('status, plan_id, current_period_end')
+            .select(
+              'status, plan_id, current_period_end, cancel_at_period_end, payment_provider, dodo_subscription_id'
+            )
             .eq('user_id', user.id)
             .maybeSingle();
 
@@ -204,6 +252,9 @@ export const useSubscriptionStore = create<SubscriptionState>((set, get) => ({
               status: (data.status || 'none') as SubscriptionStatus,
               planId: data.plan_id,
               currentPeriodEnd: data.current_period_end,
+              cancelAtPeriodEnd: Boolean(data.cancel_at_period_end),
+              paymentProvider: data.payment_provider || null,
+              dodoSubscriptionId: data.dodo_subscription_id || null,
               isLoading: false,
             });
           }
@@ -217,6 +268,37 @@ export const useSubscriptionStore = create<SubscriptionState>((set, get) => ({
     } catch {
       set({ isLoading: false });
       return 'error';
+    }
+  },
+
+  changePlan: async (productId: string, discountCode?: string) => {
+    set({ isLoading: true, error: null });
+    try {
+      const response = await fetch('/api/dodopayments/change-plan', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          productId,
+          ...(discountCode && discountCode.trim() ? { discountCode: discountCode.trim() } : {}),
+        }),
+      });
+
+      const data: ChangePlanResponse = await response.json().catch(() => ({ success: false }));
+      if (!response.ok || !data.success) {
+        const msg = data.error || 'Failed to switch subscription plan.';
+        set({ error: msg, isLoading: false });
+        throw new Error(msg);
+      }
+
+      await get().fetchSubscription();
+      await get().fetchUsage();
+      set({ isLoading: false });
+      return data;
+    } catch (err: any) {
+      set({ error: err.message, isLoading: false });
+      throw err;
     }
   },
 
@@ -245,6 +327,11 @@ export const useSubscriptionStore = create<SubscriptionState>((set, get) => ({
       const data = await response.json().catch(() => ({}));
 
       if (!response.ok) {
+        if (response.status === 409 && data.code === 'USE_CHANGE_PLAN') {
+          // Seamlessly perform prorated in-place plan change so user is never double-billed
+          await get().changePlan(productId, discountCode);
+          return;
+        }
         throw new Error(data.error || 'Failed to create checkout session');
       }
 
@@ -259,7 +346,7 @@ export const useSubscriptionStore = create<SubscriptionState>((set, get) => ({
     }
   },
 
-  openCustomerPortal: async () => {
+  openCustomerPortal: async (returnUrl?: string) => {
     set({ isLoading: true });
     try {
       const response = await fetch('/api/dodopayments/portal', {
@@ -267,6 +354,7 @@ export const useSubscriptionStore = create<SubscriptionState>((set, get) => ({
         headers: {
           'Content-Type': 'application/json',
         },
+        body: JSON.stringify(returnUrl ? { returnUrl } : {}),
       });
 
       const data = await response.json().catch(() => ({}));
@@ -294,6 +382,9 @@ export const useSubscriptionStore = create<SubscriptionState>((set, get) => ({
       isLoading: false,
       error: null,
       currentPeriodEnd: null,
+      cancelAtPeriodEnd: false,
+      paymentProvider: null,
+      dodoSubscriptionId: null,
       usage: null,
     }),
 }));

@@ -25,6 +25,7 @@ import {
 import DashboardLayout from "@/components/layouts/DashboardLayout";
 import { useSubscriptionStore } from "@/store/useSubscription";
 import { PLANS } from "@/config/plans";
+import { DEFAULT_SYSTEM_QUOTAS } from "@/config/planCatalog";
 import { toast } from "sonner";
 import UpgradeModal from "@/components/shared/UpgradeModal";
 import Link from "next/link";
@@ -33,11 +34,15 @@ export default function BillingPage() {
   const { 
     status, 
     currentPeriodEnd, 
+    cancelAtPeriodEnd,
+    paymentProvider,
+    dodoSubscriptionId,
     usage, 
     fetchSubscription, 
     fetchUsage, 
     verifyAndSync,
     createCheckoutSession, 
+    changePlan,
     openCustomerPortal, 
     getPlanTier, 
     isLoading 
@@ -94,34 +99,77 @@ export default function BillingPage() {
     }
   };
 
-  const handleDirectCheckout = async (priceId: string) => {
+  const handleDirectCheckout = async (priceId: string, planName: string) => {
+    if (isStoreManaged) {
+      toast.info(
+        `Your active subscription is billed via ${storeProviderLabel}. Please switch plans from your ${storeProviderLabel} subscription settings to avoid duplicate billing.`
+      );
+      window.open(storeManagementUrl, "_blank", "noopener,noreferrer");
+      return;
+    }
     try {
+      const hasActiveDodoSub =
+        currentTier !== "free" &&
+        Boolean(dodoSubscriptionId || usage?.subscription?.dodoSubscriptionId);
+      if (hasActiveDodoSub) {
+        const res = await changePlan(priceId);
+        toast.success(res.message || `Switched to ${planName}!`);
+        return;
+      }
       await createCheckoutSession(priceId, "/dashboard/billing");
     } catch (err: any) {
-      toast.error(err?.message || "Could not start checkout. Please try again.");
+      toast.error(err?.message || "Could not update subscription. Please try again.");
     }
   };
 
   const currentTier = getPlanTier();
   const currentPlan = PLANS.find(p => p.id === currentTier) || PLANS[0];
-  const hasBillingProfile = Boolean(usage?.subscription?.dodoCustomerId) || currentTier !== 'free';
+  const effectiveProvider = String(
+    paymentProvider || usage?.subscription?.paymentProvider || ""
+  )
+    .trim()
+    .toLowerCase();
+  const isStoreManaged =
+    currentTier !== "free" &&
+    (effectiveProvider === "apple_iap" ||
+      effectiveProvider === "google_play" ||
+      effectiveProvider === "revenuecat");
+  const storeProviderLabel =
+    effectiveProvider === "apple_iap"
+      ? "Apple App Store"
+      : effectiveProvider === "google_play"
+        ? "Google Play"
+        : "Apple App Store / Google Play";
+  const storeManagementUrl =
+    effectiveProvider === "apple_iap"
+      ? "https://apps.apple.com/account/subscriptions"
+      : "https://play.google.com/store/account/subscriptions?package=com.jobvanta.app";
+  const hasBillingProfile =
+    !isStoreManaged && (Boolean(usage?.subscription?.dodoCustomerId) || currentTier !== 'free');
+  const effectiveCancelAtPeriodEnd = cancelAtPeriodEnd || Boolean(usage?.subscription?.cancelAtPeriodEnd);
 
   // Live quota defaults from system_quotas
-  const freeMaxResumes = usage?.quotas?.freeMaxResumes ?? 1;
-  const proMaxResumes = usage?.quotas?.proMaxResumes ?? 5;
-  const freeDailyApplies = usage?.quotas?.freeDailyApplies ?? 3;
-  const proDailyApplies = usage?.quotas?.proDailyApplies ?? 15;
-  const unlimitedDailyApplies = usage?.quotas?.unlimitedDailyApplies ?? 50;
+  const freeMaxResumes = usage?.quotas?.freeMaxResumes ?? DEFAULT_SYSTEM_QUOTAS.free_max_resumes;
+  const proMaxResumes = usage?.quotas?.proMaxResumes ?? DEFAULT_SYSTEM_QUOTAS.pro_max_resumes;
+  const proDailyApplies = usage?.quotas?.proDailyApplies ?? DEFAULT_SYSTEM_QUOTAS.pro_daily_ai_applies;
+  const unlimitedDailyApplies = usage?.quotas?.unlimitedDailyApplies ?? DEFAULT_SYSTEM_QUOTAS.unlimited_daily_ai_applies;
+  const proDailyManual = usage?.quotas?.proDailyManualApplies ?? DEFAULT_SYSTEM_QUOTAS.pro_daily_manual_applies;
+  const unlimitedDailyManual = usage?.quotas?.unlimitedDailyManualApplies ?? DEFAULT_SYSTEM_QUOTAS.unlimited_daily_manual_applies;
 
   // Resume Limits
   const resumesCreated = usage?.usage?.resumesCreated ?? 0;
   const resumesLimit = usage?.limits?.resumes ?? (currentTier === 'unlimited' ? 'unlimited' : currentTier === 'pro' ? proMaxResumes : freeMaxResumes);
   const resumesRemaining = usage?.usage?.resumesRemaining ?? (typeof resumesLimit === 'number' ? Math.max(0, resumesLimit - resumesCreated) : 'unlimited');
 
-  // AI Apply Limits (Starter: lifetime trial; Pro/Accelerator: daily UTC reset)
-  const appliesUsed = usage?.usage?.aiAppliesUsedToday ?? 0;
-  const appliesLimit = usage?.limits?.dailyAIApplies ?? (currentTier === 'unlimited' ? unlimitedDailyApplies : currentTier === 'pro' ? proDailyApplies : freeDailyApplies);
-  const appliesRemaining = usage?.usage?.aiAppliesRemainingToday ?? (typeof appliesLimit === 'number' ? Math.max(0, appliesLimit - appliesUsed) : 0);
+  // AI Apply Limits (Starter: 0; Pro/Accelerator: daily UTC reset)
+  const appliesUsed = currentTier === 'free' ? 0 : (usage?.usage?.aiAppliesUsedToday ?? 0);
+  const appliesLimit = currentTier === 'free' ? 0 : (typeof usage?.limits?.dailyAIApplies === 'number' ? usage.limits.dailyAIApplies : (currentTier === 'unlimited' ? unlimitedDailyApplies : proDailyApplies));
+  const appliesRemaining = currentTier === 'free' ? 0 : (typeof usage?.usage?.aiAppliesRemainingToday === 'number' ? usage.usage.aiAppliesRemainingToday : Math.max(0, appliesLimit - appliesUsed));
+
+  // Manual Apply Limits (Starter: 0; Pro: 20/day; Accelerator: Unlimited / 100/day fair-use)
+  const manualUsed = currentTier === 'free' ? 0 : (usage?.usage?.manualAppliesUsedToday ?? 0);
+  const manualLimit = currentTier === 'free' ? 0 : (typeof usage?.limits?.dailyManualApplies === 'number' ? usage.limits.dailyManualApplies : (currentTier === 'unlimited' ? unlimitedDailyManual : proDailyManual));
+  const manualRemaining = currentTier === 'free' ? 0 : (typeof usage?.usage?.manualAppliesRemainingToday === 'number' ? usage.usage.manualAppliesRemainingToday : Math.max(0, manualLimit - manualUsed));
 
   // Interview Prep (Prepare Me) Limits
   const qaUsed = usage?.usage?.freeInterviewSessionsUsed ?? 0;
@@ -174,6 +222,40 @@ export default function BillingPage() {
             </button>
           </div>
         </div>
+
+        {/* Scheduled Cancellation Banner (Active until currentPeriodEnd) */}
+        {(status === 'active' || status === 'trialing') && effectiveCancelAtPeriodEnd && (
+          <div className="p-5 rounded-3xl border bg-amber-50 border-amber-200 text-amber-950 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <p className="text-sm font-black">Cancellation Scheduled</p>
+              <p className="text-xs font-semibold opacity-80 mt-0.5">
+                Your {currentPlan.name} plan remains active with full job application access
+                {currentPeriodEnd
+                  ? ` until ${new Date(currentPeriodEnd).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' })}`
+                  : ' until the end of your billing period'}
+                . Resume anytime in {isStoreManaged ? `${storeProviderLabel} settings` : 'the Billing Portal'}.
+              </p>
+            </div>
+            {isStoreManaged ? (
+              <a
+                href={storeManagementUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-5 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-black hover:bg-slate-800 transition-colors shrink-0"
+              >
+                Manage in {storeProviderLabel}
+              </a>
+            ) : hasBillingProfile ? (
+              <button
+                onClick={handleOpenPortal}
+                disabled={isOpeningPortal}
+                className="px-5 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-black hover:bg-slate-800 transition-colors shrink-0 cursor-pointer disabled:opacity-50"
+              >
+                {isOpeningPortal ? 'Opening...' : 'Manage in Portal'}
+              </button>
+            ) : null}
+          </div>
+        )}
 
         {/* Recovery Banner for Past-Due / Canceled Accounts */}
         {(status === 'past_due' || status === 'canceled') && (
@@ -296,9 +378,13 @@ export default function BillingPage() {
               </div>
 
               <div className="p-5 rounded-2xl bg-white/5 border border-white/10">
-                <p className="text-[10px] font-black uppercase tracking-widest text-slate-400 mb-1">Daily AI Applies</p>
+                <p className="text-[10px] font-black uppercase tracking-widest text-slate-400 mb-1">Daily Job Applies</p>
                 <p className="text-xl font-black text-white">
-                  {currentTier === 'unlimited' ? '50 Applies / day' : currentTier === 'pro' ? '15 Applies / day' : '3 Free Trial Applies'}
+                  {currentTier === 'unlimited'
+                    ? `${unlimitedDailyApplies} AI + Unlimited Manual`
+                    : currentTier === 'pro'
+                    ? `${proDailyApplies} AI + ${proDailyManual} Manual / day`
+                    : '0 (Upgrade to Apply)'}
                 </p>
               </div>
 
@@ -329,7 +415,7 @@ export default function BillingPage() {
                 <span>Usage & Quota Meters</span>
                 {isUnlimitedPlan && (
                   <span className="px-3 py-1 rounded-full bg-gradient-to-r from-purple-600 to-indigo-600 text-white text-xs font-black uppercase tracking-wider shadow-md shadow-purple-500/20">
-                    50 Applies / Day Fair-Use
+                    {unlimitedDailyApplies} AI + Unlimited Manual / Day
                   </span>
                 )}
               </h2>
@@ -342,8 +428,8 @@ export default function BillingPage() {
               <Clock className="w-3.5 h-3.5 text-blue-600" />
               <span>
                 {currentTier === 'free'
-                  ? `Starter ${freeDailyApplies}-apply trial is a one-time lifetime quota`
-                  : 'Daily AI Apply limits reset every night at 00:00 UTC'}
+                  ? 'Upgrade to Pro or Accelerator to unlock daily job applications'
+                  : 'Daily AI & Manual apply limits reset every night at 00:00 UTC'}
               </span>
             </div>
           </div>
@@ -417,7 +503,7 @@ export default function BillingPage() {
               )}
             </div>
 
-            {/* AI Job Applies Meter */}
+            {/* AI & Manual Job Applies Meter */}
             <div className="p-8 rounded-[32px] bg-white border border-slate-200/80 shadow-xl shadow-slate-100/60 space-y-6">
               <div className="flex items-start justify-between">
                 <div className="flex items-center gap-3.5">
@@ -426,12 +512,12 @@ export default function BillingPage() {
                   </div>
                   <div>
                     <h3 className="text-lg font-black text-slate-900">
-                      {currentTier === 'free' ? "Free Trial AI Applies" : "Today's AI Job Applies"}
+                      {currentTier === 'free' ? "Job Applications" : "Today's Job Applies"}
                     </h3>
                     <p className="text-xs font-medium text-slate-500">
-                      {currentTier === 'free' 
-                        ? "3 free applications to test automated apply" 
-                        : "High-quality ATS submissions with safe pacing"}
+                      {currentTier === 'free'
+                        ? "Subscription required to apply manually or with AI"
+                        : `AI Auto-Applies & Manual Applies (${isUnlimitedPlan ? 'Unlimited manual' : `${manualRemaining}/${manualLimit} manual left`})`}
                     </p>
                   </div>
                 </div>
@@ -444,18 +530,20 @@ export default function BillingPage() {
                     </span>
                   </p>
                   <p className="text-[11px] font-black uppercase tracking-wider text-slate-400">
-                    {appliesRemaining} remaining {currentTier === 'free' ? 'total' : 'today'}
+                    {currentTier === 'free' ? 'Locked on Starter' : `${appliesRemaining} AI left today`}
                   </p>
                 </div>
               </div>
 
-              {/* Progress Bar */}
+              {/* Progress Bar (safe against 0 denominator on Starter) */}
               <div className="space-y-2">
                 <div className="w-full h-3 bg-slate-100 rounded-full overflow-hidden">
                   <motion.div 
                     initial={{ width: 0 }}
                     animate={{ 
-                      width: `${Math.min(100, (appliesUsed / (typeof appliesLimit === 'number' ? appliesLimit : 1)) * 100)}%` 
+                      width: appliesLimit > 0
+                        ? `${Math.min(100, (appliesUsed / appliesLimit) * 100)}%`
+                        : '0%'
                     }}
                     className={`h-full rounded-full ${
                       appliesRemaining === 0 
@@ -467,27 +555,33 @@ export default function BillingPage() {
                   />
                 </div>
                 <div className="flex justify-between text-xs font-semibold text-slate-500">
-                  <span>{appliesUsed} used</span>
-                  <span>{appliesRemaining} remaining {currentTier === 'free' ? '' : 'today'}</span>
+                  <span>
+                    {currentTier === 'free'
+                      ? '0 AI • 0 Manual'
+                      : `${appliesUsed}/${appliesLimit} AI • ${manualUsed}${isUnlimitedPlan ? ' Manual (Unlimited)' : `/${manualLimit} Manual`}`}
+                  </span>
+                  <span>
+                    {currentTier === 'free' ? 'Paid plan required' : `${appliesRemaining} AI remaining`}
+                  </span>
                 </div>
               </div>
 
-              {/* Notice if limit reached */}
-              {appliesRemaining === 0 && (
+              {/* Notice if free or limit reached */}
+              {(currentTier === 'free' || appliesRemaining === 0) && (
                 <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-bold flex items-center justify-between">
                   <span>
                     {currentTier === 'free' 
-                      ? `You've used your ${freeDailyApplies} free trial applications.` 
-                      : "Today's apply quota reached. Resets at midnight UTC."}
+                      ? 'Choose Job Hunter Pro or Career Accelerator to apply for jobs.' 
+                      : "Today's AI apply quota reached. Resets at midnight UTC."}
                   </span>
                   <button 
                     onClick={() => {
                       setUpgradeTargetTier(currentTier === 'free' ? 'pro' : 'unlimited');
                       setIsUpgradeModalOpen(true);
                     }}
-                    className="underline text-amber-950 font-black hover:opacity-80 ml-2 shrink-0"
+                    className="underline text-amber-950 font-black hover:opacity-80 ml-2 shrink-0 cursor-pointer"
                   >
-                    Upgrade now
+                    {currentTier === 'free' ? 'Select Plan' : 'Upgrade now'}
                   </button>
                 </div>
               )}
@@ -572,32 +666,51 @@ export default function BillingPage() {
         <div className="p-8 sm:p-10 rounded-[32px] bg-slate-50 border border-slate-200/80 shadow-sm space-y-6">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div>
-              <h2 className="text-2xl font-black text-slate-900 tracking-tight">Self-Serve Subscription Portal</h2>
+              <h2 className="text-2xl font-black text-slate-900 tracking-tight">
+                {isStoreManaged
+                  ? `Managed via ${storeProviderLabel}`
+                  : "Self-Serve Subscription Portal"}
+              </h2>
               <p className="text-sm font-medium text-slate-500 mt-1">
-                Download tax invoices, update payment methods, or modify your subscription anytime.
+                {isStoreManaged
+                  ? `Your active subscription is billed through ${storeProviderLabel} and synced automatically with your web account. Manage renewals or switch tiers in your store settings.`
+                  : "Download tax invoices, update payment methods, or modify your subscription anytime."}
               </p>
             </div>
 
             <div className="flex flex-wrap items-center gap-3">
-              {hasBillingProfile && (
-                <button
-                  onClick={handleOpenPortal}
-                  disabled={isOpeningPortal}
-                  className="flex items-center gap-2.5 px-6 py-3.5 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white font-black text-xs sm:text-sm transition-all shadow-md active:scale-95 disabled:opacity-50"
+              {isStoreManaged ? (
+                <a
+                  href={storeManagementUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex items-center gap-2.5 px-6 py-3.5 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white font-black text-xs sm:text-sm transition-all shadow-md active:scale-95"
                 >
-                  {isOpeningPortal ? (
-                    <>
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                      <span>Opening Billing Portal...</span>
-                    </>
-                  ) : (
-                    <>
-                      <CreditCard className="w-4 h-4" />
-                      <span>Open Customer Portal</span>
-                      <ExternalLink className="w-3.5 h-3.5 ml-0.5 text-slate-400" />
-                    </>
-                  )}
-                </button>
+                  <CreditCard className="w-4 h-4" />
+                  <span>Manage in {storeProviderLabel}</span>
+                  <ExternalLink className="w-3.5 h-3.5 ml-0.5 text-slate-400" />
+                </a>
+              ) : (
+                hasBillingProfile && (
+                  <button
+                    onClick={handleOpenPortal}
+                    disabled={isOpeningPortal}
+                    className="flex items-center gap-2.5 px-6 py-3.5 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white font-black text-xs sm:text-sm transition-all shadow-md active:scale-95 disabled:opacity-50"
+                  >
+                    {isOpeningPortal ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>Opening Billing Portal...</span>
+                      </>
+                    ) : (
+                      <>
+                        <CreditCard className="w-4 h-4" />
+                        <span>Open Customer Portal</span>
+                        <ExternalLink className="w-3.5 h-3.5 ml-0.5 text-slate-400" />
+                      </>
+                    )}
+                  </button>
+                )
               )}
 
               <button
@@ -713,9 +826,23 @@ export default function BillingPage() {
                         </span>
                       </div>
                       <div className="flex justify-between">
-                        <span className="text-slate-500 font-bold">AI Applies:</span>
-                        <span className={`font-black ${isPro || isUnlimited ? 'text-blue-600' : 'text-slate-900'}`}>
-                          {isUnlimited ? '50 / day (~1,500/mo)' : isPro ? '15 / day (~450/mo)' : '3 Free Trial Applies'}
+                        <span className="text-slate-500 font-bold">AI Auto-Applies:</span>
+                        <span className={`font-black ${isPro || isUnlimited ? 'text-blue-600' : 'text-slate-500'}`}>
+                          {isUnlimited
+                            ? `${unlimitedDailyApplies} / day (~${(unlimitedDailyApplies * 30).toLocaleString()}/mo)`
+                            : isPro
+                            ? `${proDailyApplies} / day (~${(proDailyApplies * 30).toLocaleString()}/mo)`
+                            : 'Paid plan required'}
+                        </span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-slate-500 font-bold">Manual Applies:</span>
+                        <span className={`font-black ${isPro || isUnlimited ? 'text-emerald-600' : 'text-slate-500'}`}>
+                          {isUnlimited
+                            ? 'Unlimited'
+                            : isPro
+                            ? `${proDailyManual} / day`
+                            : 'Paid plan required'}
                         </span>
                       </div>
                       <div className="flex justify-between">
@@ -753,14 +880,18 @@ export default function BillingPage() {
                     ) : plan.priceId ? (
                       <button
                         disabled={isLoading}
-                        onClick={() => handleDirectCheckout(plan.priceId!)}
+                        onClick={() => handleDirectCheckout(plan.priceId!, plan.name)}
                         className={`w-full py-4 rounded-2xl font-black text-sm text-white shadow-xl transition-all active:scale-95 cursor-pointer disabled:opacity-50 ${
                           isUnlimited
                             ? 'bg-gradient-to-r from-purple-600 to-pink-600 hover:from-purple-700 hover:to-pink-700 shadow-purple-600/20'
                             : 'bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 shadow-blue-600/20'
                         }`}
                       >
-                        {isLoading ? "Processing..." : `Upgrade to ${plan.name}`}
+                        {isLoading
+                          ? "Processing..."
+                          : currentTier !== "free"
+                          ? `Switch to ${plan.name}`
+                          : `Subscribe to ${plan.name}`}
                       </button>
                     ) : (
                       <button

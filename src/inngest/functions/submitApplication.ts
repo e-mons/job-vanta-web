@@ -1,6 +1,7 @@
 import { inngest } from "@/inngest/client";
 import { createClient } from "@supabase/supabase-js";
 import { fillAndSubmitApplication } from "@/services/automation/browserbaseService";
+import { resolvePlanTier } from "@/config/planCatalog";
 import { assertAIEnabled, isAIKillSwitchError } from "@/utils/systemGuard";
 import { notifyApplicationStatus } from "@/utils/applicationNotifications";
 
@@ -36,6 +37,46 @@ export const submitJobApplicationFunction = inngest.createFunction(
       await step.run("check-ai-kill-switch", async () => {
         await assertAIEnabled();
       });
+
+      // Step 0b: Re-verify active paid subscription before launching cloud browser submission
+      const hasPaidPlan = await step.run("verify-active-subscription", async () => {
+        const { data: subRow } = await supabase
+          .from("subscriptions")
+          .select("plan_id, status, current_period_end")
+          .eq("user_id", userId)
+          .maybeSingle();
+
+        const tier = resolvePlanTier(subRow?.plan_id, subRow?.status, subRow?.current_period_end);
+        if (tier === "free") {
+          const msg =
+            "An active paid subscription is required to submit automated applications. Please upgrade or renew your plan in Billing & Plans.";
+          await supabase
+            .from("job_applications")
+            .update({
+              status: "failed",
+              error_message: msg,
+              updated_at: new Date().toISOString(),
+            })
+            .eq("id", applicationId);
+
+          await supabase
+            .from("jobs")
+            .update({ applied_status: "failed" })
+            .eq("user_id", userId)
+            .eq("job_url", canonicalJobUrl);
+
+          return false;
+        }
+        return true;
+      });
+
+      if (!hasPaidPlan) {
+        return {
+          success: false,
+          status: "failed",
+          reason: "SUBSCRIPTION_REQUIRED",
+        };
+      }
 
       // Step 1: Mark status as applying
       await step.run("mark-status-applying", async () => {

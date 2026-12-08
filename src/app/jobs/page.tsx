@@ -230,16 +230,24 @@ function JobsPageContent() {
 
   useEffect(() => {
     const applyJobIdParam = searchParams.get('openApplyModal');
+    const paymentStatus = searchParams.get('payment');
     if (applyJobIdParam && searchResults.length > 0) {
       const job = searchResults.find(j => j.id === applyJobIdParam);
       if (job) {
-        setSelectedApplyJob(job);
-        setIsApplyModalOpen(true);
-        // Clean URL to prevent re-opening on refresh
-        const newUrl = new URL(window.location.href);
-        newUrl.searchParams.delete('openApplyModal');
-        newUrl.searchParams.delete('payment');
-        window.history.replaceState({}, '', newUrl.toString());
+        (async () => {
+          await useSubscriptionStore.getState().fetchSubscription();
+          await useSubscriptionStore.getState().fetchUsage();
+          if (paymentStatus === 'success') {
+            toast.success('Subscription active! You can now apply for jobs.');
+          }
+          setSelectedApplyJob(job);
+          setIsApplyModalOpen(true);
+          // Clean URL to prevent re-opening on refresh
+          const newUrl = new URL(window.location.href);
+          newUrl.searchParams.delete('openApplyModal');
+          newUrl.searchParams.delete('payment');
+          window.history.replaceState({}, '', newUrl.toString());
+        })();
       }
     }
   }, [searchParams, searchResults]);
@@ -348,17 +356,16 @@ function JobsPageContent() {
     executeSearch(selectedResume, "", "", false, "All Types", "All Levels", allPlatforms, false);
   };
 
-  const { usage } = useSubscriptionStore();
-  const isFreeLimitReached = planTier === 'free' && (usage?.usage?.aiAppliesRemainingToday === 0 || (usage?.usage?.aiAppliesUsedToday ?? 0) >= 3);
+  const isFreePlan = planTier === 'free';
 
-  // Open the Apply Modal (honoring 3 free trial applies for Free tier)
+  // Open the Apply Modal (Paid Subscription Required — free users are prompted to select a plan)
   const handleOpenApplyModal = (job: Job) => {
-    if (isFreeLimitReached) {
+    setSelectedApplyJob(job);
+    if (isFreePlan) {
       setUpgradeTargetTier('pro');
       setIsUpgradeModalOpen(true);
       return;
     }
-    setSelectedApplyJob(job);
     setIsApplyModalOpen(true);
   };
 
@@ -987,8 +994,8 @@ function JobsPageContent() {
                       applicationStatus={liveStatus}
                       onApplyNow={() => handleOpenApplyModal(job)}
                       onResolveMissing={() => handleResolveMissingFields(job)}
-                      isLocked={isFreeLimitReached}
-                      onUpgradeClick={handleUpgradePrompt}
+                      isLocked={isFreePlan}
+                      onUpgradeClick={() => handleOpenApplyModal(job)}
                       matchSkills={selectedResume?.content?.skills || []}
                     />
                   );
@@ -1000,17 +1007,17 @@ function JobsPageContent() {
                 <div className="p-6 sm:p-7 rounded-3xl bg-gradient-to-r from-blue-600 via-indigo-600 to-purple-600 border border-blue-500/20 flex flex-col sm:flex-row items-center justify-between gap-5 shadow-xl text-white">
                   <div>
                     <h4 className="text-lg font-black mb-1">
-                      Apply to 15 Verified Jobs Daily with Pro
+                      Subscribe to Apply for Jobs — Up to 35 AI Applies Daily
                     </h4>
                     <p className="text-xs text-blue-100 font-medium">
-                      Upgrade to Job Hunter Pro ($19/mo) for hands-free 1-tap applications, tailored resumes, and role-specific interview Q&A.
+                      Choose Job Hunter Pro ($19/mo for 10 AI + 20 manual applies/day) or Career Accelerator ($49/mo for 35 AI + unlimited manual applies).
                     </p>
                   </div>
                   <button
                     onClick={handleUpgradePrompt}
                     className="px-6 py-3.5 rounded-2xl bg-white text-blue-700 font-black text-xs hover:bg-blue-50 transition-all shrink-0 shadow-md cursor-pointer hover:scale-105 active:scale-95"
                   >
-                    Upgrade to Pro ($19/mo)
+                    Choose a Plan
                   </button>
                 </div>
               )}
@@ -1140,11 +1147,13 @@ function JobsPageContent() {
           isOpen={isUpgradeModalOpen}
           onClose={() => setIsUpgradeModalOpen(false)}
           targetTier={upgradeTargetTier}
+          featureContext={isFreePlan ? 'apply_required' : 'ai_apply_limit'}
           reason={
-            upgradeTargetTier === 'unlimited'
-              ? "You've reached your Pro job limit. Upgrade to Unlimited Plan for unlimited search matches and applications."
-              : "Free users have limited job search visibility. Upgrade to Pro for full search results and 1-tap applications!"
+            isFreePlan
+              ? "Free accounts cannot apply for jobs. Choose Job Hunter Pro or Career Accelerator to unlock manual and AI applications."
+              : "Upgrade to Career Accelerator for 35 AI auto-applies/day, unlimited manual applies, and unlimited resumes."
           }
+          returnPath={selectedApplyJob ? `/jobs?openApplyModal=${selectedApplyJob.id}` : '/jobs'}
         />
       </div>
     </DashboardLayout>

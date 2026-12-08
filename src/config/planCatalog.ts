@@ -33,19 +33,28 @@ export const PLAN_DISPLAY_NAMES: Record<PlanTier, string> = {
 
 /**
  * Canonical fallback quotas matching the live `system_quotas` (`id = 'global'`) row.
- * Note: For `free` tier, `free_daily_ai_applies` is enforced as a LIFETIME TRIAL cap
- * (3 total free AI auto-applies), matching the Starter plan copy.
+ * Free (Starter) accounts cannot apply for jobs (0 AI auto-applies, 0 manual applies);
+ * users must subscribe to Job Hunter Pro or Career Accelerator to submit applications.
  */
 export const DEFAULT_SYSTEM_QUOTAS = {
   id: "global",
-  free_daily_ai_applies: 3, // Lifetime trial AI auto-applies on Starter
-  pro_daily_ai_applies: 15, // Daily AI auto-applies on Pro
-  unlimited_daily_ai_applies: 50, // Daily fair-use AI auto-applies on Accelerator
+  free_daily_ai_applies: 0, // Free tier cannot submit automated applications
+  pro_daily_ai_applies: 10, // Daily AI auto-applies on Pro (~300/mo)
+  unlimited_daily_ai_applies: 35, // Daily fair-use AI auto-applies on Accelerator (~1,050/mo)
+  free_daily_manual_applies: 0, // Free tier cannot submit manual applications
+  pro_daily_manual_applies: 20, // Daily manual applies on Pro (~600/mo)
+  unlimited_daily_manual_applies: 100, // Unlimited manual applies (100/day anti-abuse cap)
   free_max_resumes: 1,
   pro_max_resumes: 5,
   free_trial_qa_sessions: 1,
   ai_kill_switch: false,
 } as const;
+
+/**
+ * 24-hour grace window past `current_period_end` to tolerate delayed renewal webhooks
+ * before automatically downgrading an expired subscription to `free`.
+ */
+export const SUBSCRIPTION_EXPIRY_GRACE_MS = 24 * 60 * 60 * 1000;
 
 const ACTIVE_SUBSCRIPTION_STATUSES = new Set(["active", "trialing"]);
 
@@ -70,17 +79,38 @@ export function isActiveSubscriptionStatus(status?: string | null): boolean {
   return ACTIVE_SUBSCRIPTION_STATUSES.has(status.trim().toLowerCase());
 }
 
+export function isSubscriptionExpired(
+  currentPeriodEnd?: string | Date | null,
+  now: Date = new Date()
+): boolean {
+  if (!currentPeriodEnd) return false;
+  const parsedMs =
+    currentPeriodEnd instanceof Date
+      ? currentPeriodEnd.getTime()
+      : new Date(currentPeriodEnd).getTime();
+  if (!Number.isFinite(parsedMs)) return false;
+  return parsedMs < now.getTime() - SUBSCRIPTION_EXPIRY_GRACE_MS;
+}
+
 /**
  * Maps any raw `plan_id` (Dodo live product ID, legacy product ID, or slug)
  * into a canonical `PlanTier`.
  *
  * When `status` is provided, inactive/canceled subscriptions always resolve to `"free"`.
+ * When `currentPeriodEnd` is provided, subscriptions expired beyond the 24-hour renewal
+ * webhook grace window also resolve to `"free"`.
  */
 export function resolvePlanTier(
   planId?: string | null,
-  status?: string | null
+  status?: string | null,
+  currentPeriodEnd?: string | Date | null,
+  now: Date = new Date()
 ): PlanTier {
   if (status !== undefined && !isActiveSubscriptionStatus(status)) {
+    return "free";
+  }
+
+  if (currentPeriodEnd !== undefined && isSubscriptionExpired(currentPeriodEnd, now)) {
     return "free";
   }
 

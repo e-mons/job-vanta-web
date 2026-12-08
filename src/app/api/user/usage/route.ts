@@ -5,6 +5,7 @@ import {
   getPlanDisplayName,
   resolvePlanTier,
 } from "@/config/planCatalog";
+import { computeTodayUsageCounts } from "@/services/automation/applyHelpers";
 import { getCachedSystemQuotas } from "@/utils/systemGuard";
 import { createUserRateLimiter } from "@/utils/resumeEditorAi";
 
@@ -32,7 +33,6 @@ export async function GET() {
       );
     }
 
-    // 1. Fetch user subscription, resumes count, QA workspaces count, usage rows, and system quotas in parallel
     const today = new Date().toISOString().split("T")[0];
 
     const [
@@ -45,7 +45,7 @@ export async function GET() {
       supabase
         .from("subscriptions")
         .select(
-          "status, plan_id, current_period_end, dodo_customer_id, daily_ai_applies_count, daily_usage_date"
+          "status, plan_id, current_period_end, cancel_at_period_end, payment_provider, dodo_customer_id, dodo_subscription_id, daily_ai_applies_count, daily_manual_applies_count, daily_usage_date"
         )
         .eq("user_id", user.id)
         .maybeSingle(),
@@ -59,8 +59,9 @@ export async function GET() {
         .eq("user_id", user.id),
       supabase
         .from("user_daily_usage")
-        .select("usage_date, ai_applies_count")
-        .eq("user_id", user.id),
+        .select("usage_date, ai_applies_count, manual_applies_count")
+        .eq("user_id", user.id)
+        .eq("usage_date", today),
       getCachedSystemQuotas(),
     ]);
 
@@ -71,34 +72,23 @@ export async function GET() {
     const currentResumes = resumesCount || 0;
     const status = subData?.status || "none";
     const planId = subData?.plan_id || null;
-    const planTier = resolvePlanTier(planId, status);
+    const currentPeriodEnd = subData?.current_period_end || null;
+    const cancelAtPeriodEnd = Boolean(subData?.cancel_at_period_end);
+    const paymentProvider = subData?.payment_provider || "none";
+    const planTier = resolvePlanTier(planId, status, currentPeriodEnd);
 
-    // 2. Compute AI applies usage:
-    //    - Starter (free): lifetime trial sum across all usage dates
-    //    - Paid (pro / unlimited): daily counter resetting at UTC midnight
-    const subUsageDate = subData?.daily_usage_date
-      ? String(subData.daily_usage_date).split("T")[0]
-      : null;
-    const subTodayCount =
-      subUsageDate === today && typeof subData?.daily_ai_applies_count === "number"
-        ? subData.daily_ai_applies_count
-        : 0;
-
-    const allUsageRows = usageRows || [];
-    const todayUsageRow = allUsageRows.find(
-      (r) => String(r.usage_date).split("T")[0] === today
+    const { aiAppliesUsedToday, manualAppliesUsedToday } = computeTodayUsageCounts(
+      subData,
+      usageRows,
+      today
     );
-    const todayCount = Math.max(subTodayCount, todayUsageRow?.ai_applies_count || 0);
-    const lifetimeCount = Math.max(
-      allUsageRows.reduce((sum, r) => sum + (r.ai_applies_count || 0), 0),
-      subTodayCount
-    );
-
-    const aiAppliesUsed = planTier === "free" ? lifetimeCount : todayCount;
 
     const freeDailyApplies = quotas.free_daily_ai_applies;
     const proDailyApplies = quotas.pro_daily_ai_applies;
     const unlimitedDailyApplies = quotas.unlimited_daily_ai_applies;
+    const freeDailyManualApplies = quotas.free_daily_manual_applies;
+    const proDailyManualApplies = quotas.pro_daily_manual_applies;
+    const unlimitedDailyManualApplies = quotas.unlimited_daily_manual_applies;
     const freeMaxResumes = quotas.free_max_resumes;
     const proMaxResumes = quotas.pro_max_resumes;
     const aiKillSwitch = quotas.ai_kill_switch;
@@ -107,37 +97,51 @@ export async function GET() {
     const freeQAMax = DEFAULT_SYSTEM_QUOTAS.free_trial_qa_sessions;
     const freeQARemaining = Math.max(0, freeQAMax - freeQAUsed);
 
+    const subscriptionPayload = {
+      status: planTier === "free" && status === "none" ? "free" : status,
+      planId,
+      currentPeriodEnd,
+      cancelAtPeriodEnd,
+      paymentProvider,
+      dodoCustomerId: subData?.dodo_customer_id || null,
+      dodoSubscriptionId: subData?.dodo_subscription_id || null,
+    };
+
     const quotasPayload = {
       aiKillSwitch,
       freeDailyApplies,
       proDailyApplies,
       unlimitedDailyApplies,
+      freeDailyManualApplies,
+      proDailyManualApplies,
+      unlimitedDailyManualApplies,
       freeMaxResumes,
       proMaxResumes,
-      freeAppliesResetMode: "lifetime_trial" as const,
     };
 
     if (planTier === "unlimited") {
       return NextResponse.json({
         planTier: "unlimited",
         planName: getPlanDisplayName("unlimited"),
-        subscription: {
-          status,
-          planId,
-          currentPeriodEnd: subData?.current_period_end || null,
-          dodoCustomerId: subData?.dodo_customer_id || null,
-        },
+        canApply: true,
+        subscription: subscriptionPayload,
         limits: {
           resumes: "unlimited",
           dailyAIApplies: unlimitedDailyApplies,
+          dailyManualApplies: unlimitedDailyManualApplies,
           prepareMe: true,
           freeInterviewSessions: "unlimited",
         },
         usage: {
           resumesCreated: currentResumes,
           resumesRemaining: "unlimited",
-          aiAppliesUsedToday: aiAppliesUsed,
-          aiAppliesRemainingToday: Math.max(0, unlimitedDailyApplies - aiAppliesUsed),
+          aiAppliesUsedToday,
+          aiAppliesRemainingToday: Math.max(0, unlimitedDailyApplies - aiAppliesUsedToday),
+          manualAppliesUsedToday,
+          manualAppliesRemainingToday: Math.max(
+            0,
+            unlimitedDailyManualApplies - manualAppliesUsedToday
+          ),
           freeInterviewSessionsUsed: freeQAUsed,
           freeInterviewSessionsRemaining: "unlimited",
           isUnlimited: true,
@@ -150,23 +154,22 @@ export async function GET() {
       return NextResponse.json({
         planTier: "pro",
         planName: getPlanDisplayName("pro"),
-        subscription: {
-          status,
-          planId,
-          currentPeriodEnd: subData?.current_period_end || null,
-          dodoCustomerId: subData?.dodo_customer_id || null,
-        },
+        canApply: true,
+        subscription: subscriptionPayload,
         limits: {
           resumes: proMaxResumes,
           dailyAIApplies: proDailyApplies,
+          dailyManualApplies: proDailyManualApplies,
           prepareMe: true,
           freeInterviewSessions: "unlimited",
         },
         usage: {
           resumesCreated: currentResumes,
           resumesRemaining: Math.max(0, proMaxResumes - currentResumes),
-          aiAppliesUsedToday: aiAppliesUsed,
-          aiAppliesRemainingToday: Math.max(0, proDailyApplies - aiAppliesUsed),
+          aiAppliesUsedToday,
+          aiAppliesRemainingToday: Math.max(0, proDailyApplies - aiAppliesUsedToday),
+          manualAppliesUsedToday,
+          manualAppliesRemainingToday: Math.max(0, proDailyManualApplies - manualAppliesUsedToday),
           freeInterviewSessionsUsed: freeQAUsed,
           freeInterviewSessionsRemaining: "unlimited",
           isUnlimited: false,
@@ -175,27 +178,26 @@ export async function GET() {
       });
     }
 
+    // Free (Starter) tier: 0 AI applies and 0 manual applies — must subscribe to apply
     return NextResponse.json({
       planTier: "free",
       planName: getPlanDisplayName("free"),
-      subscription: {
-        status: status === "none" ? "free" : status,
-        planId: planId,
-        currentPeriodEnd: subData?.current_period_end || null,
-        dodoCustomerId: subData?.dodo_customer_id || null,
-      },
+      canApply: false,
+      subscription: subscriptionPayload,
       limits: {
         resumes: freeMaxResumes,
-        dailyAIApplies: freeDailyApplies,
+        dailyAIApplies: 0,
+        dailyManualApplies: 0,
         prepareMe: freeQARemaining > 0,
         freeInterviewSessions: freeQAMax,
       },
       usage: {
         resumesCreated: currentResumes,
         resumesRemaining: Math.max(0, freeMaxResumes - currentResumes),
-        aiAppliesUsedToday: aiAppliesUsed,
-        aiAppliesRemainingToday: Math.max(0, freeDailyApplies - aiAppliesUsed),
-        aiAppliesLifetimeUsed: lifetimeCount,
+        aiAppliesUsedToday: 0,
+        aiAppliesRemainingToday: 0,
+        manualAppliesUsedToday: 0,
+        manualAppliesRemainingToday: 0,
         freeInterviewSessionsUsed: freeQAUsed,
         freeInterviewSessionsRemaining: freeQARemaining,
         isUnlimited: false,

@@ -116,9 +116,9 @@ export default function ApplyModal({
   const [isUpgradeModalOpen, setIsUpgradeModalOpen] = useState(false);
   const [upgradeTargetTier, setUpgradeTargetTier] = useState<"pro" | "unlimited">("pro");
   const [upgradeReason, setUpgradeReason] = useState("");
-  const [upgradeContext, setUpgradeContext] = useState<"resume_limit" | "ai_apply_limit">(
-    "ai_apply_limit"
-  );
+  const [upgradeContext, setUpgradeContext] = useState<
+    "apply_required" | "resume_limit" | "ai_apply_limit" | "manual_apply_limit"
+  >("apply_required");
 
   if (!isOpen || !job) return null;
 
@@ -127,48 +127,83 @@ export default function ApplyModal({
   const aiKillSwitch = Boolean(usage?.quotas?.aiKillSwitch);
 
   const planTier = getPlanTier();
-  const freeMax = usage?.quotas?.freeDailyApplies ?? DEFAULT_SYSTEM_QUOTAS.free_daily_ai_applies;
+  const isFreePlan = planTier === "free";
   const proMax = usage?.quotas?.proDailyApplies ?? DEFAULT_SYSTEM_QUOTAS.pro_daily_ai_applies;
   const unlimitedMax =
     usage?.quotas?.unlimitedDailyApplies ?? DEFAULT_SYSTEM_QUOTAS.unlimited_daily_ai_applies;
-  const freeMaxResumes = usage?.quotas?.freeMaxResumes ?? DEFAULT_SYSTEM_QUOTAS.free_max_resumes;
+  const proManualMax =
+    usage?.quotas?.proDailyManualApplies ?? DEFAULT_SYSTEM_QUOTAS.pro_daily_manual_applies;
+  const unlimitedManualMax =
+    usage?.quotas?.unlimitedDailyManualApplies ??
+    DEFAULT_SYSTEM_QUOTAS.unlimited_daily_manual_applies;
   const proMaxResumes = usage?.quotas?.proMaxResumes ?? DEFAULT_SYSTEM_QUOTAS.pro_max_resumes;
 
   const quotaLimit =
-    typeof usage?.limits?.dailyAIApplies === "number"
-      ? usage.limits.dailyAIApplies
-      : planTier === "free"
-        ? freeMax
+    isFreePlan
+      ? 0
+      : typeof usage?.limits?.dailyAIApplies === "number"
+        ? usage.limits.dailyAIApplies
         : planTier === "pro"
           ? proMax
           : unlimitedMax;
-  const usedCount = usage?.usage?.aiAppliesUsedToday ?? 0;
-  const remainingCount =
-    typeof usage?.usage?.aiAppliesRemainingToday === "number"
+  const usedCount = isFreePlan ? 0 : usage?.usage?.aiAppliesUsedToday ?? 0;
+  const remainingCount = isFreePlan
+    ? 0
+    : typeof usage?.usage?.aiAppliesRemainingToday === "number"
       ? usage.usage.aiAppliesRemainingToday
       : Math.max(0, quotaLimit - usedCount);
-  const isOutOfQuota = remainingCount <= 0;
+  const isOutOfQuota = isFreePlan || remainingCount <= 0;
 
-  // 1. APPLY MANUALLY FLOW (Always Free)
+  const manualLimit = isFreePlan
+    ? 0
+    : typeof usage?.limits?.dailyManualApplies === "number"
+      ? usage.limits.dailyManualApplies
+      : planTier === "pro"
+        ? proManualMax
+        : unlimitedManualMax;
+  const manualUsedCount = isFreePlan ? 0 : usage?.usage?.manualAppliesUsedToday ?? 0;
+  const manualRemainingCount = isFreePlan
+    ? 0
+    : typeof usage?.usage?.manualAppliesRemainingToday === "number"
+      ? usage.usage.manualAppliesRemainingToday
+      : Math.max(0, manualLimit - manualUsedCount);
+  const isOutOfManualQuota = isFreePlan || manualRemainingCount <= 0;
+
+  const promptFreeSubscription = () => {
+    setUpgradeReason(
+      "Free accounts cannot apply for jobs. Select Job Hunter Pro or Career Accelerator to unlock both manual and AI job applications."
+    );
+    setUpgradeTargetTier("pro");
+    setUpgradeContext("apply_required");
+    setIsUpgradeModalOpen(true);
+  };
+
+  // 1. APPLY MANUALLY FLOW (Paid Plans Only, Daily Quota Enforced)
   const handleManualApply = async () => {
-    if (!targetApplyUrl) {
-      toast.error("No valid official application link found for this job.");
+    if (isFreePlan) {
+      promptFreeSubscription();
       return;
     }
 
-    const newWindow = window.open(targetApplyUrl, "_blank", "noopener,noreferrer");
-    if (!newWindow || newWindow.closed || typeof newWindow.closed === "undefined") {
-      try {
-        const fallbackAnchor = document.createElement("a");
-        fallbackAnchor.href = targetApplyUrl;
-        fallbackAnchor.target = "_blank";
-        fallbackAnchor.rel = "noopener noreferrer";
-        document.body.appendChild(fallbackAnchor);
-        fallbackAnchor.click();
-        document.body.removeChild(fallbackAnchor);
-      } catch (e) {
-        console.warn("Fallback anchor click failed:", e);
+    if (isOutOfManualQuota) {
+      if (planTier === "pro") {
+        setUpgradeReason(
+          `You've reached your daily limit of ${proManualMax} manual applications on Job Hunter Pro. Upgrade to Career Accelerator ($${PLAN_PRICING_MONTHLY_USD.unlimited}/mo) for unlimited manual applications!`
+        );
+        setUpgradeTargetTier("unlimited");
+        setUpgradeContext("manual_apply_limit");
+        setIsUpgradeModalOpen(true);
+        return;
       }
+      toast.error(
+        `You've reached today's fair-use ceiling of ${unlimitedManualMax} manual applications. Quota resets at 00:00 UTC.`
+      );
+      return;
+    }
+
+    if (!targetApplyUrl) {
+      toast.error("No valid official application link found for this job.");
+      return;
     }
 
     setIsApplyingManual(true);
@@ -192,22 +227,56 @@ export default function ApplyModal({
         }),
       });
 
-      const data = await res.json();
-      if (res.ok) {
-        toast.success(`Application tracked for ${job.company}!`);
-        if (onApplicationStarted) onApplicationStarted(data.applicationId, "submitted");
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (
+          data.code === "SUBSCRIPTION_REQUIRED" ||
+          data.code === "DAILY_MANUAL_LIMIT_EXCEEDED"
+        ) {
+          setUpgradeReason(data.error);
+          setUpgradeTargetTier(data.requiredTier || (isFreePlan ? "pro" : "unlimited"));
+          setUpgradeContext(
+            data.code === "SUBSCRIPTION_REQUIRED" ? "apply_required" : "manual_apply_limit"
+          );
+          setIsUpgradeModalOpen(true);
+          return;
+        }
+        throw new Error(data.error || "Unable to start manual application.");
       }
-    } catch (err) {
-      console.warn("Could not log application record:", err);
-      toast.success(`Opened application page for ${job.company}!`);
+
+      const newWindow = window.open(targetApplyUrl, "_blank", "noopener,noreferrer");
+      if (!newWindow || newWindow.closed || typeof newWindow.closed === "undefined") {
+        try {
+          const fallbackAnchor = document.createElement("a");
+          fallbackAnchor.href = targetApplyUrl;
+          fallbackAnchor.target = "_blank";
+          fallbackAnchor.rel = "noopener noreferrer";
+          document.body.appendChild(fallbackAnchor);
+          fallbackAnchor.click();
+          document.body.removeChild(fallbackAnchor);
+        } catch (e) {
+          console.warn("Fallback anchor click failed:", e);
+        }
+      }
+
+      fetchUsage();
+      toast.success(`Application tracked for ${job.company}!`);
+      if (onApplicationStarted) onApplicationStarted(data.applicationId, "submitted");
+      onClose();
+    } catch (err: any) {
+      toast.error(err?.message || "Could not start manual application.");
     } finally {
       setIsApplyingManual(false);
-      onClose();
     }
   };
 
-  // 2. APPLY AUTOMATICALLY FLOW (1-Tap Auto Apply)
+  // 2. APPLY AUTOMATICALLY FLOW (1-Tap Auto Apply — Paid Plans Only)
   const handleAutomatedApply = async () => {
+    if (isFreePlan) {
+      promptFreeSubscription();
+      return;
+    }
+
     if (!targetApplyUrl) {
       toast.error("No valid official application link found for this job.");
       return;
@@ -228,16 +297,6 @@ export default function ApplyModal({
       return;
     }
 
-    if (planTier === "free" && userResumes.length > freeMaxResumes) {
-      setUpgradeReason(
-        `Starter plan allows ${freeMaxResumes} resume. Upgrade to Job Hunter Pro ($${PLAN_PRICING_MONTHLY_USD.pro}/mo) to continue applying with AI.`
-      );
-      setUpgradeTargetTier("pro");
-      setUpgradeContext("resume_limit");
-      setIsUpgradeModalOpen(true);
-      return;
-    }
-
     if (planTier === "pro" && userResumes.length > proMaxResumes) {
       setUpgradeReason(
         `Pro plan allows ${proMaxResumes} resumes. Upgrade to Career Accelerator ($${PLAN_PRICING_MONTHLY_USD.unlimited}/mo) for unlimited resumes.`
@@ -249,18 +308,9 @@ export default function ApplyModal({
     }
 
     if (isOutOfQuota) {
-      if (planTier === "free") {
-        setUpgradeReason(
-          `You have completed your ${freeMax} free trial AI applications! Upgrade to Job Hunter Pro ($${PLAN_PRICING_MONTHLY_USD.pro}/mo) for ${proMax} applications every day.`
-        );
-        setUpgradeTargetTier("pro");
-        setUpgradeContext("ai_apply_limit");
-        setIsUpgradeModalOpen(true);
-        return;
-      }
       if (planTier === "pro") {
         setUpgradeReason(
-          `You've reached your daily limit of ${proMax} applications on Pro. Upgrade to Career Accelerator ($${PLAN_PRICING_MONTHLY_USD.unlimited}/mo) for ${unlimitedMax} applications per day!`
+          `You've reached your daily limit of ${proMax} AI applications on Pro. Upgrade to Career Accelerator ($${PLAN_PRICING_MONTHLY_USD.unlimited}/mo) for ${unlimitedMax} AI applications per day!`
         );
         setUpgradeTargetTier("unlimited");
         setUpgradeContext("ai_apply_limit");
@@ -296,11 +346,19 @@ export default function ApplyModal({
 
       const data = await res.json();
       if (!res.ok) {
-        if (data.code === "DAILY_LIMIT_EXCEEDED" || data.code === "RESUME_LIMIT_EXCEEDED") {
+        if (
+          data.code === "SUBSCRIPTION_REQUIRED" ||
+          data.code === "DAILY_LIMIT_EXCEEDED" ||
+          data.code === "RESUME_LIMIT_EXCEEDED"
+        ) {
           setUpgradeReason(data.error);
           setUpgradeTargetTier(data.requiredTier || "pro");
           setUpgradeContext(
-            data.code === "RESUME_LIMIT_EXCEEDED" ? "resume_limit" : "ai_apply_limit"
+            data.code === "SUBSCRIPTION_REQUIRED"
+              ? "apply_required"
+              : data.code === "RESUME_LIMIT_EXCEEDED"
+                ? "resume_limit"
+                : "ai_apply_limit"
           );
           setIsUpgradeModalOpen(true);
           return;
@@ -452,19 +510,34 @@ export default function ApplyModal({
               </div>
             )}
 
-            {/* Quota HUD (only shown when portal supports automated apply) */}
-            {capability.canAutoApply && (
-              <div className="flex items-center justify-between text-[11px] font-bold text-slate-500 px-1">
-                <span>
-                  {planTier === "free"
-                    ? "Free Trial AI Applications:"
-                    : "Today's AI Applications (resets 00:00 UTC):"}
-                </span>
-                <span className={isOutOfQuota ? "text-amber-600 font-black" : "text-blue-600 font-black"}>
-                  {usedCount} of {quotaLimit} used
-                </span>
-              </div>
-            )}
+            {/* Quota HUD */}
+            <div className="space-y-1.5 px-1">
+              {isFreePlan ? (
+                <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-between text-xs font-bold text-amber-900">
+                  <span>Subscription required to apply for jobs</span>
+                  <span className="font-black text-amber-700">0 / 0 on Starter</span>
+                </div>
+              ) : (
+                <>
+                  {capability.canAutoApply && (
+                    <div className="flex items-center justify-between text-[11px] font-bold text-slate-500">
+                      <span>Today&apos;s AI Auto-Applies (resets 00:00 UTC):</span>
+                      <span className={isOutOfQuota ? "text-amber-600 font-black" : "text-blue-600 font-black"}>
+                        {usedCount} of {quotaLimit} used
+                      </span>
+                    </div>
+                  )}
+                  <div className="flex items-center justify-between text-[11px] font-bold text-slate-500">
+                    <span>Today&apos;s Manual Applies:</span>
+                    <span className={isOutOfManualQuota ? "text-amber-600 font-black" : "text-emerald-600 font-black"}>
+                      {planTier === "unlimited"
+                        ? `${manualUsedCount} used (Unlimited)`
+                        : `${manualUsedCount} of ${manualLimit} used`}
+                    </span>
+                  </div>
+                </>
+              )}
+            </div>
 
             {/* Primary CTA */}
             {!capability.canAutoApply || aiKillSwitch ? (
@@ -472,18 +545,27 @@ export default function ApplyModal({
                 type="button"
                 onClick={handleManualApply}
                 disabled={isApplyingManual || !targetApplyUrl}
-                className="w-full py-4 px-6 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white font-black text-sm shadow-lg transition-all flex items-center justify-center gap-2 disabled:opacity-70 cursor-pointer"
+                className={`w-full py-4 px-6 rounded-2xl font-black text-sm shadow-lg transition-all flex items-center justify-center gap-2 disabled:opacity-70 cursor-pointer ${
+                  isFreePlan
+                    ? "bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white"
+                    : "bg-slate-900 hover:bg-slate-800 text-white"
+                }`}
               >
                 {isApplyingManual ? (
                   <>
                     <Loader2 className="w-4 h-4 animate-spin" />
                     <span>Opening Employer Site...</span>
                   </>
+                ) : isFreePlan ? (
+                  <>
+                    <Crown className="w-4 h-4" />
+                    <span>Choose a Plan to Apply</span>
+                  </>
                 ) : (
                   <>
                     <ExternalLink className="w-4 h-4" />
                     <span>
-                      Manual Apply &amp; Track on {capability.platform.toUpperCase()} (Free)
+                      Manual Apply &amp; Track on {capability.platform.toUpperCase()}
                     </span>
                   </>
                 )}
@@ -493,7 +575,7 @@ export default function ApplyModal({
                 <button
                   type="button"
                   onClick={handleAutomatedApply}
-                  disabled={isApplyingAutomated || isApplyingManual || !activeResume}
+                  disabled={isApplyingAutomated || isApplyingManual || (!isFreePlan && !activeResume)}
                   className={`w-full py-4 px-6 rounded-2xl font-black text-sm shadow-xl transition-all hover:scale-[1.01] active:scale-[0.99] flex items-center justify-center gap-2 disabled:opacity-70 cursor-pointer ${
                     isOutOfQuota
                       ? "bg-amber-500 hover:bg-amber-600 text-white shadow-amber-500/25"
@@ -505,17 +587,18 @@ export default function ApplyModal({
                       <Loader2 className="w-4 h-4 animate-spin" />
                       <span>Inspecting Live Employer Form...</span>
                     </>
+                  ) : isFreePlan ? (
+                    <>
+                      <Crown className="w-4 h-4" />
+                      <span>Choose a Plan to Auto-Apply</span>
+                    </>
                   ) : isOutOfQuota ? (
                     planTier === "unlimited" ? (
                       <span>Daily Fair-Use Limit Reached (Resets 00:00 UTC)</span>
                     ) : (
                       <>
                         <Crown className="w-4 h-4" />
-                        <span>
-                          {planTier === "free"
-                            ? `Upgrade to Pro (${proMax}/day)`
-                            : `Upgrade to Accelerator (${unlimitedMax}/day)`}
-                        </span>
+                        <span>Upgrade to Accelerator ({unlimitedMax}/day)</span>
                       </>
                     )
                   ) : (
@@ -532,14 +615,16 @@ export default function ApplyModal({
                     type="button"
                     onClick={handleManualApply}
                     disabled={isApplyingAutomated || isApplyingManual}
-                    className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-400 hover:text-slate-700 transition-colors cursor-pointer py-1"
+                    className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-500 hover:text-slate-800 transition-colors cursor-pointer py-1"
                   >
                     <span>
-                      Prefer to apply by hand? Open on{" "}
-                      {capability.platform !== "generic"
-                        ? capability.platform.toUpperCase()
-                        : "employer site"}{" "}
-                      (Free)
+                      {isFreePlan
+                        ? "Manual Apply & Track (Subscription Required)"
+                        : `Prefer to apply by hand? Open on ${
+                            capability.platform !== "generic"
+                              ? capability.platform.toUpperCase()
+                              : "employer site"
+                          }`}
                     </span>
                     <ExternalLink className="w-3 h-3" />
                   </button>

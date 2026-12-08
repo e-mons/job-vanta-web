@@ -9,7 +9,10 @@ import {
   resolveDirectFormUrl,
   ApplyJobRequestSchema,
   MissingFieldsRequestSchema,
+  computeTodayUsageCounts,
+  evaluateJobApplicationAccess,
 } from "../applyHelpers";
+import { DEFAULT_SYSTEM_QUOTAS } from "@/config/planCatalog";
 
 describe("Audit #11 — Auto-Apply URL Security & Platform Capabilities", () => {
   it("allows valid public HTTPS ATS URLs and rejects SSRF / non-HTTP URLs", () => {
@@ -214,5 +217,172 @@ describe("Audit #11 — Blocker Detection & Strict Submission Verification (Zero
         missingFieldValues: { workAuthorization: "Yes", phone: "+1 555-0100" },
       }).success
     ).toBe(true);
+  });
+});
+
+describe("Prompt 3 — Strict Server-Side Paid Apply Gating & Split Daily Quotas", () => {
+  it("hard-blocks free users from BOTH manual and automated applications with 403 SUBSCRIPTION_REQUIRED", () => {
+    const manualFree = evaluateJobApplicationAccess({
+      tier: "free",
+      applicationType: "manual",
+      quotas: DEFAULT_SYSTEM_QUOTAS,
+      aiAppliesUsedToday: 0,
+      manualAppliesUsedToday: 0,
+    });
+    expect(manualFree.allowed).toBe(false);
+    expect(manualFree.httpStatus).toBe(403);
+    expect(manualFree.code).toBe("SUBSCRIPTION_REQUIRED");
+    expect(manualFree.requiredTier).toBe("pro");
+
+    const autoFree = evaluateJobApplicationAccess({
+      tier: "free",
+      applicationType: "automated",
+      quotas: DEFAULT_SYSTEM_QUOTAS,
+      aiAppliesUsedToday: 0,
+      manualAppliesUsedToday: 0,
+      totalResumes: 1,
+    });
+    expect(autoFree.allowed).toBe(false);
+    expect(autoFree.httpStatus).toBe(403);
+    expect(autoFree.code).toBe("SUBSCRIPTION_REQUIRED");
+    expect(autoFree.requiredTier).toBe("pro");
+  });
+
+  it("enforces exact Pro daily limits (10 AI / 20 Manual) and prevents double-counting updates", () => {
+    // Pro manual under limit
+    const manualOk = evaluateJobApplicationAccess({
+      tier: "pro",
+      applicationType: "manual",
+      quotas: DEFAULT_SYSTEM_QUOTAS,
+      aiAppliesUsedToday: 10,
+      manualAppliesUsedToday: 19,
+    });
+    expect(manualOk.allowed).toBe(true);
+    expect(manualOk.shouldIncrementQuota).toBe(true);
+    expect(manualOk.remaining).toBe(1);
+
+    // Pro manual at limit (20) -> 403 upgrade to unlimited
+    const manualBlocked = evaluateJobApplicationAccess({
+      tier: "pro",
+      applicationType: "manual",
+      quotas: DEFAULT_SYSTEM_QUOTAS,
+      aiAppliesUsedToday: 0,
+      manualAppliesUsedToday: 20,
+    });
+    expect(manualBlocked.allowed).toBe(false);
+    expect(manualBlocked.httpStatus).toBe(403);
+    expect(manualBlocked.code).toBe("DAILY_MANUAL_LIMIT_EXCEEDED");
+    expect(manualBlocked.requiredTier).toBe("unlimited");
+
+    // Re-updating an already-submitted manual record does not re-consume daily quota
+    const manualUpdate = evaluateJobApplicationAccess({
+      tier: "pro",
+      applicationType: "manual",
+      quotas: DEFAULT_SYSTEM_QUOTAS,
+      aiAppliesUsedToday: 0,
+      manualAppliesUsedToday: 20,
+      isUpdatingAlreadySubmitted: true,
+    });
+    expect(manualUpdate.allowed).toBe(true);
+    expect(manualUpdate.shouldIncrementQuota).toBe(false);
+
+    // Pro automated accounts for concurrent in-flight runs
+    const autoInFlightBlocked = evaluateJobApplicationAccess({
+      tier: "pro",
+      applicationType: "automated",
+      quotas: DEFAULT_SYSTEM_QUOTAS,
+      aiAppliesUsedToday: 8,
+      manualAppliesUsedToday: 0,
+      otherInFlightAutomated: 2,
+      totalResumes: 3,
+    });
+    expect(autoInFlightBlocked.allowed).toBe(false);
+    expect(autoInFlightBlocked.httpStatus).toBe(403);
+    expect(autoInFlightBlocked.code).toBe("DAILY_LIMIT_EXCEEDED");
+    expect(autoInFlightBlocked.requiredTier).toBe("unlimited");
+
+    // Pro resume cap enforced on automated applies
+    const resumeBlocked = evaluateJobApplicationAccess({
+      tier: "pro",
+      applicationType: "automated",
+      quotas: DEFAULT_SYSTEM_QUOTAS,
+      aiAppliesUsedToday: 0,
+      manualAppliesUsedToday: 0,
+      totalResumes: 6,
+    });
+    expect(resumeBlocked.allowed).toBe(false);
+    expect(resumeBlocked.code).toBe("RESUME_LIMIT_EXCEEDED");
+  });
+
+  it("enforces Career Accelerator fair-use limits (35 AI / 100 Manual) with HTTP 429", () => {
+    const autoOk = evaluateJobApplicationAccess({
+      tier: "unlimited",
+      applicationType: "automated",
+      quotas: DEFAULT_SYSTEM_QUOTAS,
+      aiAppliesUsedToday: 34,
+      manualAppliesUsedToday: 50,
+      totalResumes: 25,
+    });
+    expect(autoOk.allowed).toBe(true);
+    expect(autoOk.remaining).toBe(1);
+
+    const autoCap = evaluateJobApplicationAccess({
+      tier: "unlimited",
+      applicationType: "automated",
+      quotas: DEFAULT_SYSTEM_QUOTAS,
+      aiAppliesUsedToday: 35,
+      manualAppliesUsedToday: 0,
+      totalResumes: 25,
+    });
+    expect(autoCap.allowed).toBe(false);
+    expect(autoCap.httpStatus).toBe(429);
+    expect(autoCap.code).toBe("DAILY_LIMIT_EXCEEDED");
+
+    const manualCap = evaluateJobApplicationAccess({
+      tier: "unlimited",
+      applicationType: "manual",
+      quotas: DEFAULT_SYSTEM_QUOTAS,
+      aiAppliesUsedToday: 0,
+      manualAppliesUsedToday: 100,
+    });
+    expect(manualCap.allowed).toBe(false);
+    expect(manualCap.httpStatus).toBe(429);
+    expect(manualCap.code).toBe("DAILY_MANUAL_LIMIT_EXCEEDED");
+  });
+
+  it("reconciles UTC daily AI & manual usage counts cleanly across midnight rollover", () => {
+    const today = "2026-12-08";
+
+    // Stale yesterday counters on subscriptions row are zeroed automatically
+    expect(
+      computeTodayUsageCounts(
+        {
+          daily_usage_date: "2026-12-07",
+          daily_ai_applies_count: 9,
+          daily_manual_applies_count: 15,
+        },
+        [],
+        today
+      )
+    ).toEqual({ aiAppliesUsedToday: 0, manualAppliesUsedToday: 0 });
+
+    // Same-day counters take max across subscriptions and user_daily_usage
+    expect(
+      computeTodayUsageCounts(
+        {
+          daily_usage_date: "2026-12-08",
+          daily_ai_applies_count: 4,
+          daily_manual_applies_count: 7,
+        },
+        [
+          {
+            usage_date: "2026-12-08",
+            ai_applies_count: 6,
+            manual_applies_count: 5,
+          },
+        ],
+        today
+      )
+    ).toEqual({ aiAppliesUsedToday: 6, manualAppliesUsedToday: 7 });
   });
 });

@@ -21,6 +21,7 @@ import DashboardLayout from "@/components/layouts/DashboardLayout";
 import JobCard from "@/components/jobs/JobCard";
 import ApplyModal from "@/components/jobs/ApplyModal";
 import MissingFieldsModal from "@/components/jobs/MissingFieldsModal";
+import UpgradeModal from "@/components/shared/UpgradeModal";
 import { useJobStore, SavedJob, Job, JobStatus } from "@/store/useJobStore";
 import { useResumeStore, UserResume } from "@/store/useResumeStore";
 import { useSubscriptionStore } from "@/store/useSubscription";
@@ -41,8 +42,9 @@ const PIPELINE_STAGES: { id: JobStatus; label: string }[] = [
 export default function SavedJobsPage() {
   const { savedJobs, isSavedLoading, fetchSavedJobs, updateJobStatus } = useJobStore();
   const { userResumes, fetchUserResumes } = useResumeStore();
-  const { getPlanTier } = useSubscriptionStore();
+  const { getPlanTier, fetchSubscription, fetchUsage } = useSubscriptionStore();
   const planTier = getPlanTier();
+  const isFreePlan = planTier === "free";
   const router = useRouter();
 
   const [searchQuery, setSearchQuery] = useState("");
@@ -57,9 +59,10 @@ export default function SavedJobsPage() {
   >({});
   const [isAppsLoading, setIsAppsLoading] = useState(true);
 
-  // Apply Modal state
+  // Apply Modal & Upgrade Modal state
   const [selectedApplyJob, setSelectedApplyJob] = useState<Job | null>(null);
   const [isApplyModalOpen, setIsApplyModalOpen] = useState(false);
+  const [isUpgradeModalOpen, setIsUpgradeModalOpen] = useState(false);
 
   // Missing Fields Modal state
   const [activeMissingAppId, setActiveMissingAppId] = useState<string | null>(null);
@@ -279,8 +282,38 @@ export default function SavedJobsPage() {
     );
   }, [normalizedJobs, searchQuery, statusFilter, platformFilter, sortBy]);
 
+  // Resume ApplyModal smoothly after returning from payment checkout (?openApplyModal=<jobId>)
+  useEffect(() => {
+    if (typeof window === "undefined" || normalizedJobs.length === 0) return;
+    const params = new URLSearchParams(window.location.search);
+    const openJobId = params.get("openApplyModal");
+    const paymentStatus = params.get("payment");
+    if (!openJobId) return;
+
+    const found = normalizedJobs.find(({ job }) => job.id === openJobId);
+    if (!found) return;
+
+    (async () => {
+      await fetchSubscription();
+      await fetchUsage();
+      if (paymentStatus === "success") {
+        toast.success("Subscription active! You can now apply for this job.");
+      }
+      setSelectedApplyJob(found.job);
+      setIsApplyModalOpen(true);
+      const cleanUrl = new URL(window.location.href);
+      cleanUrl.searchParams.delete("openApplyModal");
+      cleanUrl.searchParams.delete("payment");
+      window.history.replaceState({}, "", cleanUrl.toString());
+    })();
+  }, [normalizedJobs, fetchSubscription, fetchUsage]);
+
   const handleOpenApplyModal = (job: Job) => {
     setSelectedApplyJob(job);
+    if (isFreePlan) {
+      setIsUpgradeModalOpen(true);
+      return;
+    }
     setIsApplyModalOpen(true);
   };
 
@@ -551,6 +584,18 @@ export default function SavedJobsPage() {
           onSuccess={() => {
             loadUserApplications();
           }}
+        />
+
+        {/* Plan Selection & Upgrade Modal for Free Users */}
+        <UpgradeModal
+          isOpen={isUpgradeModalOpen}
+          onClose={() => setIsUpgradeModalOpen(false)}
+          targetTier="pro"
+          featureContext="apply_required"
+          reason="Free accounts cannot apply for jobs. Choose Job Hunter Pro or Career Accelerator to unlock manual and AI applications."
+          returnPath={
+            selectedApplyJob ? `/jobs/saved?openApplyModal=${selectedApplyJob.id}` : "/jobs/saved"
+          }
         />
       </div>
     </DashboardLayout>

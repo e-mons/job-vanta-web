@@ -282,6 +282,8 @@ export class AdminFinancialService {
         plan_id: params.planId,
         status: params.status,
         current_period_end: periodEnd,
+        cancel_at_period_end: false,
+        payment_provider: params.planId === "free" ? "none" : "admin_grant",
         updated_at: new Date().toISOString(),
       }, { onConflict: "user_id" });
 
@@ -318,20 +320,21 @@ export class AdminFinancialService {
     const today = new Date().toISOString().split("T")[0];
     const nowIso = new Date().toISOString();
 
-    // Check tier so free-tier lifetime trial counters also reset cleanly
+    // Check tier so counters reset cleanly across AI and manual applications
     const { data: subRow } = await adminClient
       .from("subscriptions")
-      .select("plan_id, status")
+      .select("plan_id, status, current_period_end")
       .eq("user_id", userId)
       .maybeSingle();
 
-    const tier = resolvePlanTier(subRow?.plan_id, subRow?.status);
+    const tier = resolvePlanTier(subRow?.plan_id, subRow?.status, subRow?.current_period_end);
 
     if (tier === "free") {
       await adminClient
         .from("user_daily_usage")
         .update({
           ai_applies_count: 0,
+          manual_applies_count: 0,
           resumes_created_count: 0,
           updated_at: nowIso,
         })
@@ -344,6 +347,7 @@ export class AdminFinancialService {
         user_id: userId,
         usage_date: today,
         ai_applies_count: 0,
+        manual_applies_count: 0,
         resumes_created_count: 0,
         updated_at: nowIso,
       }, { onConflict: "user_id,usage_date" });
@@ -352,6 +356,7 @@ export class AdminFinancialService {
       .from("subscriptions")
       .update({
         daily_ai_applies_count: 0,
+        daily_manual_applies_count: 0,
         daily_usage_date: today,
         updated_at: nowIso,
       })
@@ -593,6 +598,9 @@ export class AdminFinancialService {
         free_daily_ai_applies: DEFAULT_SYSTEM_QUOTAS.free_daily_ai_applies,
         pro_daily_ai_applies: DEFAULT_SYSTEM_QUOTAS.pro_daily_ai_applies,
         unlimited_daily_ai_applies: DEFAULT_SYSTEM_QUOTAS.unlimited_daily_ai_applies,
+        free_daily_manual_applies: DEFAULT_SYSTEM_QUOTAS.free_daily_manual_applies,
+        pro_daily_manual_applies: DEFAULT_SYSTEM_QUOTAS.pro_daily_manual_applies,
+        unlimited_daily_manual_applies: DEFAULT_SYSTEM_QUOTAS.unlimited_daily_manual_applies,
         free_max_resumes: DEFAULT_SYSTEM_QUOTAS.free_max_resumes,
         pro_max_resumes: DEFAULT_SYSTEM_QUOTAS.pro_max_resumes,
         ai_kill_switch: DEFAULT_SYSTEM_QUOTAS.ai_kill_switch,
@@ -621,6 +629,15 @@ export class AdminFinancialService {
     }
     if (quotas.unlimited_daily_ai_applies !== undefined) {
       safePayload.unlimited_daily_ai_applies = quotas.unlimited_daily_ai_applies;
+    }
+    if (quotas.free_daily_manual_applies !== undefined) {
+      safePayload.free_daily_manual_applies = quotas.free_daily_manual_applies;
+    }
+    if (quotas.pro_daily_manual_applies !== undefined) {
+      safePayload.pro_daily_manual_applies = quotas.pro_daily_manual_applies;
+    }
+    if (quotas.unlimited_daily_manual_applies !== undefined) {
+      safePayload.unlimited_daily_manual_applies = quotas.unlimited_daily_manual_applies;
     }
     if (quotas.free_max_resumes !== undefined) {
       safePayload.free_max_resumes = quotas.free_max_resumes;
@@ -662,6 +679,9 @@ export class AdminFinancialService {
             free_daily_ai_applies: previous.free_daily_ai_applies,
             pro_daily_ai_applies: previous.pro_daily_ai_applies,
             unlimited_daily_ai_applies: previous.unlimited_daily_ai_applies,
+            free_daily_manual_applies: previous.free_daily_manual_applies,
+            pro_daily_manual_applies: previous.pro_daily_manual_applies,
+            unlimited_daily_manual_applies: previous.unlimited_daily_manual_applies,
             free_max_resumes: previous.free_max_resumes,
             pro_max_resumes: previous.pro_max_resumes,
             ai_kill_switch: previous.ai_kill_switch,

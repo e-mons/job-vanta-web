@@ -34,11 +34,20 @@ describe("Audit #1 — Production Spine (Plan Catalog & System Guard)", () => {
     expect(resolvePlanTier("enterprise", "active")).toBe("unlimited");
   });
 
-  it("downgrades inactive, canceled, or past_due subscriptions to free when status is provided", () => {
+  it("downgrades inactive, canceled, past_due, or expired subscriptions to free", () => {
     expect(resolvePlanTier(PLAN_PRODUCT_IDS.pro.live, "canceled")).toBe("free");
     expect(resolvePlanTier(PLAN_PRODUCT_IDS.unlimited.live, "past_due")).toBe("free");
     expect(resolvePlanTier("pro", "none")).toBe("free");
     expect(resolvePlanTier(null, "active")).toBe("free");
+
+    const now = new Date("2026-12-08T12:00:00Z");
+    // Still active within 24h webhook grace window
+    expect(resolvePlanTier("pro", "active", "2026-12-08T00:00:00Z", now)).toBe("pro");
+    // Downgraded to free once >24h past current_period_end
+    expect(resolvePlanTier("pro", "active", "2026-12-07T11:00:00Z", now)).toBe("free");
+    expect(resolvePlanTier("unlimited", "active", "2026-12-01T00:00:00Z", now)).toBe("free");
+    // Future period_end stays active
+    expect(resolvePlanTier("unlimited", "active", "2027-01-08T00:00:00Z", now)).toBe("unlimited");
   });
 
   it("normalizes raw Dodo product IDs into canonical slugs for DB storage", () => {
@@ -71,9 +80,12 @@ describe("Audit #1 — Production Spine (Plan Catalog & System Guard)", () => {
     expect(accelerator?.price).toBe("49");
     expect(accelerator?.priceId).toBe(PLAN_PRODUCT_IDS.unlimited.live);
 
-    expect(DEFAULT_SYSTEM_QUOTAS.free_daily_ai_applies).toBe(3);
-    expect(DEFAULT_SYSTEM_QUOTAS.pro_daily_ai_applies).toBe(15);
-    expect(DEFAULT_SYSTEM_QUOTAS.unlimited_daily_ai_applies).toBe(50);
+    expect(DEFAULT_SYSTEM_QUOTAS.free_daily_ai_applies).toBe(0);
+    expect(DEFAULT_SYSTEM_QUOTAS.pro_daily_ai_applies).toBe(10);
+    expect(DEFAULT_SYSTEM_QUOTAS.unlimited_daily_ai_applies).toBe(35);
+    expect(DEFAULT_SYSTEM_QUOTAS.free_daily_manual_applies).toBe(0);
+    expect(DEFAULT_SYSTEM_QUOTAS.pro_daily_manual_applies).toBe(20);
+    expect(DEFAULT_SYSTEM_QUOTAS.unlimited_daily_manual_applies).toBe(100);
     expect(DEFAULT_SYSTEM_QUOTAS.free_max_resumes).toBe(1);
     expect(DEFAULT_SYSTEM_QUOTAS.pro_max_resumes).toBe(5);
   });
@@ -81,9 +93,12 @@ describe("Audit #1 — Production Spine (Plan Catalog & System Guard)", () => {
   it("enforces global ai_kill_switch via assertAIEnabled()", async () => {
     setCachedSystemQuotasForTest({
       id: "global",
-      free_daily_ai_applies: 3,
-      pro_daily_ai_applies: 15,
-      unlimited_daily_ai_applies: 50,
+      free_daily_ai_applies: 0,
+      pro_daily_ai_applies: 10,
+      unlimited_daily_ai_applies: 35,
+      free_daily_manual_applies: 0,
+      pro_daily_manual_applies: 20,
+      unlimited_daily_manual_applies: 100,
       free_max_resumes: 1,
       pro_max_resumes: 5,
       ai_kill_switch: false,
@@ -93,9 +108,12 @@ describe("Audit #1 — Production Spine (Plan Catalog & System Guard)", () => {
 
     setCachedSystemQuotasForTest({
       id: "global",
-      free_daily_ai_applies: 3,
-      pro_daily_ai_applies: 15,
-      unlimited_daily_ai_applies: 50,
+      free_daily_ai_applies: 0,
+      pro_daily_ai_applies: 10,
+      unlimited_daily_ai_applies: 35,
+      free_daily_manual_applies: 0,
+      pro_daily_manual_applies: 20,
+      unlimited_daily_manual_applies: 100,
       free_max_resumes: 1,
       pro_max_resumes: 5,
       ai_kill_switch: true,

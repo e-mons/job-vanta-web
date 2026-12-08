@@ -208,18 +208,24 @@ export default function JobCard({
 
     if (isLocked && onUpgradeClick) {
       onUpgradeClick();
+    } else if (!isPremium()) {
+      setIsUpgradeModalOpen(true);
     } else if (onApplyNow) {
       onApplyNow();
     } else if (onApply) {
       onApply();
     } else {
       const url = job.job_url || job.applyLink;
-      if (url) window.open(url, "_blank");
+      if (url) window.open(url, "_blank", "noopener,noreferrer");
     }
   };
 
   const handleOpenOriginalLink = (e: React.MouseEvent) => {
     e.stopPropagation();
+    if (!isPremium()) {
+      setIsUpgradeModalOpen(true);
+      return;
+    }
     const url = job.job_url || job.applyLink;
     if (url) {
       window.open(url, "_blank", "noopener,noreferrer");
@@ -396,7 +402,7 @@ export default function JobCard({
             {isLocked ? (
               <>
                 <Lock className="w-3.5 h-3.5" />
-                <span>Unlock Auto-Apply (Pro)</span>
+                <span>Subscribe to Apply</span>
               </>
             ) : canonicalStatus === "needs_info" ? (
               <>
@@ -464,7 +470,8 @@ export default function JobCard({
       <UpgradeModal
         isOpen={isUpgradeModalOpen}
         onClose={() => setIsUpgradeModalOpen(false)}
-        reason="Unlock instant 1-tap direct applications and priority AI interview prep!"
+        featureContext="apply_required"
+        reason="Choose a paid subscription plan (Job Hunter Pro or Career Accelerator) to apply for jobs manually or with AI Auto-Apply."
         returnPath={typeof window !== 'undefined' ? `${window.location.pathname}?openApplyModal=${job.id}` : undefined}
       />
     </>

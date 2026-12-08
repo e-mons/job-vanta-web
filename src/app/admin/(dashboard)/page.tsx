@@ -234,7 +234,7 @@ export default function AdminExecutiveDashboard() {
               </h2>
             </div>
             <p className="text-xs text-slate-500 mt-0.5">
-              Starter candidates who reached the {DEFAULT_SYSTEM_QUOTAS.free_daily_ai_applies}-apply trial quota today. High-probability conversion targets.
+              Starter candidates who hit the subscription paywall. High-probability conversion targets.
             </p>
           </div>
           <Link

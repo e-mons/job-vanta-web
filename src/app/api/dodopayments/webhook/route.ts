@@ -1,8 +1,11 @@
 import { NextResponse } from "next/server";
 import { dodo } from "@/utils/dodo/server";
 import { createAdminClient } from "@/utils/supabase/admin";
-import { normalizePlanIdForStorage } from "@/config/planCatalog";
-import { mapDodoSubscriptionStatus } from "@/utils/billingHelpers";
+import { getPlanDisplayName, resolvePlanTier } from "@/config/planCatalog";
+import {
+  resolvePaidPlanTierFromDodoRecord,
+  resolveWebhookSubscriptionState,
+} from "@/utils/billingHelpers";
 import { sendPushToUser } from "@/utils/expoPush";
 
 export const dynamic = "force-dynamic";
@@ -50,32 +53,70 @@ async function resolveSubscriptionUserId(
   return null;
 }
 
-async function incrementPromoRedemptionIfPresent(
+async function redeemPromoAtomicallyIfPresent(
   supabase: ReturnType<typeof createAdminClient>,
-  promoCode?: string | null
+  promoCode: string | null | undefined,
+  userId: string,
+  paymentId: string
 ) {
   if (!promoCode || typeof promoCode !== "string" || !promoCode.trim()) return;
-  const code = promoCode.trim().toUpperCase();
-  const { data: promo } = await supabase
-    .from("promo_codes")
-    .select("id, redemptions_count, max_redemptions")
-    .ilike("code", code)
-    .maybeSingle();
+  const { error } = await supabase.rpc("redeem_promo_code", {
+    p_code: promoCode.trim().toUpperCase(),
+    p_user_id: userId,
+    p_payment_id: paymentId,
+  });
+  if (error) {
+    console.warn("[Dodo Webhook] Atomic promo redemption warning:", error.message);
+  }
+}
 
-  if (!promo?.id) return;
-  const current = Number(promo.redemptions_count || 0);
-  if (typeof promo.max_redemptions === "number" && current >= promo.max_redemptions) {
-    return;
+async function resolveAuthoritativePlanForEvent(
+  eventData: any,
+  existingPlanId?: string | null
+): Promise<{ planTier: "pro" | "unlimited" | null; fetchedSub: any | null }> {
+  const direct = resolvePaidPlanTierFromDodoRecord(eventData);
+  if (direct) return { planTier: direct, fetchedSub: null };
+
+  // If product_id was omitted on a payment/subscription webhook, fetch the authoritative subscription from Dodo
+  const subId = eventData?.subscription_id || null;
+  if (subId) {
+    try {
+      const liveSub = await dodo.subscriptions.retrieve(subId);
+      const fromLive = resolvePaidPlanTierFromDodoRecord(liveSub);
+      if (fromLive) return { planTier: fromLive, fetchedSub: liveSub };
+    } catch (e: any) {
+      console.warn(`[Dodo Webhook] Could not retrieve subscription ${subId} for product resolution:`, e?.message);
+    }
   }
 
-  await supabase
-    .from("promo_codes")
-    .update({
-      redemptions_count: current + 1,
-      updated_at: new Date().toISOString(),
-    })
-    .eq("id", promo.id)
-    .eq("redemptions_count", current);
+  const metaTier = resolvePlanTier(eventData?.metadata?.targetPlanTier || eventData?.metadata?.productId);
+  if (metaTier === "pro" || metaTier === "unlimited") {
+    return { planTier: metaTier, fetchedSub: null };
+  }
+
+  const existingTier = resolvePlanTier(existingPlanId);
+  if (existingTier === "pro" || existingTier === "unlimited") {
+    return { planTier: existingTier, fetchedSub: null };
+  }
+
+  return { planTier: null, fetchedSub: null };
+}
+
+function preserveTodayCounters(existingSub: any, todayDate: string) {
+  const isSameDay =
+    Boolean(existingSub?.daily_usage_date) &&
+    String(existingSub.daily_usage_date).split("T")[0] === todayDate;
+
+  return {
+    daily_ai_applies_count:
+      isSameDay && typeof existingSub?.daily_ai_applies_count === "number"
+        ? existingSub.daily_ai_applies_count
+        : 0,
+    daily_manual_applies_count:
+      isSameDay && typeof existingSub?.daily_manual_applies_count === "number"
+        ? existingSub.daily_manual_applies_count
+        : 0,
+  };
 }
 
 export async function POST(req: Request) {
@@ -109,7 +150,11 @@ export async function POST(req: Request) {
   const eventType = String(event?.type || "");
   const eventData = event?.data || {};
   const dodoResourceId =
-    eventData.payment_id || eventData.subscription_id || eventData.refund_id || eventData.dispute_id || null;
+    eventData.payment_id ||
+    eventData.subscription_id ||
+    eventData.refund_id ||
+    eventData.dispute_id ||
+    null;
 
   // Idempotency check via `billing_webhook_events` primary key (`webhook_id`)
   const effectiveWebhookId =
@@ -122,6 +167,7 @@ export async function POST(req: Request) {
     payload_summary: {
       status: eventData.status ?? null,
       product_id: eventData.product_id ?? null,
+      subscription_id: eventData.subscription_id ?? null,
       customer_id: eventData.customer_id ?? eventData.customer?.customer_id ?? null,
     },
   });
@@ -142,46 +188,85 @@ export async function POST(req: Request) {
         .eq("webhook_id", effectiveWebhookId);
     }
 
+    if (!userId) {
+      return NextResponse.json({ received: true, unresolvedUser: true });
+    }
+
+    const { data: existingSub } = await supabase
+      .from("subscriptions")
+      .select(
+        "plan_id, status, current_period_end, cancel_at_period_end, dodo_customer_id, dodo_subscription_id, dodo_payment_id, daily_ai_applies_count, daily_manual_applies_count, daily_usage_date"
+      )
+      .eq("user_id", userId)
+      .maybeSingle();
+
+    const todayDate = new Date().toISOString().split("T")[0];
+    const counters = preserveTodayCounters(existingSub, todayDate);
+
     switch (eventType) {
       case "payment.succeeded": {
-        if (!userId) break;
+        const incomingSubId = eventData.subscription_id || null;
+        const incomingCustomerId = eventData.customer_id || eventData.customer?.customer_id || null;
+        const incomingPaymentId = eventData.payment_id || null;
 
-        const rawPlanId =
-          eventData.product_id ||
-          (Array.isArray(eventData.product_cart) && eventData.product_cart[0]?.product_id);
-        const resolvedPlanId = normalizePlanIdForStorage(rawPlanId, "pro");
-        const customerId = eventData.customer_id || eventData.customer?.customer_id || null;
-        const subscriptionId = eventData.subscription_id || null;
-        const todayDate = new Date().toISOString().split("T")[0];
+        // Guard against out-of-order delayed payment.succeeded resurrecting an already-canceled subscription
+        if (
+          incomingSubId &&
+          existingSub?.dodo_subscription_id === incomingSubId &&
+          existingSub?.status === "canceled"
+        ) {
+          try {
+            const liveSub = await dodo.subscriptions.retrieve(incomingSubId);
+            const liveState = resolveWebhookSubscriptionState(liveSub, "subscription.updated");
+            if (liveState.status === "canceled") {
+              console.info(
+                `[Dodo Webhook] Ignoring out-of-order payment.succeeded for already-canceled sub ${incomingSubId}`
+              );
+              break;
+            }
+          } catch {
+            // Continue cautiously if lookup unavailable
+          }
+        }
 
-        // Preserve today's daily_ai_applies_count instead of wiping it on renewal
-        const { data: existingSub } = await supabase
-          .from("subscriptions")
-          .select("daily_ai_applies_count, daily_usage_date")
-          .eq("user_id", userId)
-          .maybeSingle();
+        const { planTier, fetchedSub } = await resolveAuthoritativePlanForEvent(
+          eventData,
+          existingSub?.plan_id
+        );
 
-        const preserveCount =
-          existingSub?.daily_usage_date &&
-          String(existingSub.daily_usage_date).split("T")[0] === todayDate &&
-          typeof existingSub.daily_ai_applies_count === "number"
-            ? existingSub.daily_ai_applies_count
-            : 0;
+        if (!planTier) {
+          console.error("[Dodo Webhook] Could not resolve paid plan tier on payment.succeeded", {
+            userId,
+            webhookId: effectiveWebhookId,
+          });
+          break;
+        }
+
+        const nextBilling =
+          eventData.next_billing_date ||
+          fetchedSub?.next_billing_date ||
+          existingSub?.current_period_end ||
+          new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+
+        const cancelAtPeriodEnd = Boolean(
+          fetchedSub?.cancel_at_next_billing_date ?? eventData?.cancel_at_next_billing_date ?? false
+        );
 
         const { error } = await supabase.from("subscriptions").upsert(
           {
             user_id: userId,
-            dodo_customer_id: customerId,
-            dodo_subscription_id: subscriptionId,
-            dodo_payment_id: eventData.payment_id || null,
+            dodo_customer_id: incomingCustomerId || existingSub?.dodo_customer_id || null,
+            dodo_subscription_id: incomingSubId || existingSub?.dodo_subscription_id || null,
+            dodo_payment_id: incomingPaymentId || existingSub?.dodo_payment_id || null,
             last_payment_details: eventData,
-            plan_id: resolvedPlanId,
+            plan_id: planTier,
             status: "active",
-            daily_ai_applies_count: preserveCount,
+            cancel_at_period_end: cancelAtPeriodEnd,
+            payment_provider: "dodo",
+            daily_ai_applies_count: counters.daily_ai_applies_count,
+            daily_manual_applies_count: counters.daily_manual_applies_count,
             daily_usage_date: todayDate,
-            current_period_end:
-              eventData.next_billing_date ||
-              new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+            current_period_end: nextBilling,
             updated_at: new Date().toISOString(),
           },
           { onConflict: "user_id" }
@@ -189,45 +274,75 @@ export async function POST(req: Request) {
 
         if (error) throw error;
 
-        // Track local promo code redemptions once per unique webhook
-        await incrementPromoRedemptionIfPresent(supabase, eventData?.metadata?.promoCode);
+        await redeemPromoAtomicallyIfPresent(
+          supabase,
+          eventData?.metadata?.promoCode,
+          userId,
+          incomingPaymentId || effectiveWebhookId
+        );
         break;
       }
 
       case "subscription.active":
-      case "subscription.renewed": {
-        if (!userId) break;
-        const normalizedSubPlanId = normalizePlanIdForStorage(eventData.product_id, "pro");
-        const mappedStatus = mapDodoSubscriptionStatus(eventData.status, eventType);
-        const customerId = eventData.customer_id || eventData.customer?.customer_id || null;
+      case "subscription.renewed":
+      case "subscription.plan_changed":
+      case "subscription.updated": {
+        const { planTier } = await resolveAuthoritativePlanForEvent(eventData, existingSub?.plan_id);
+        const state = resolveWebhookSubscriptionState(eventData, eventType);
+        const incomingCustomerId = eventData.customer_id || eventData.customer?.customer_id || null;
+        const incomingSubId = eventData.subscription_id || null;
+
+        // If status became active/trialing, we require a valid resolved paid plan
+        const finalPlanId = planTier || existingSub?.plan_id || "free";
 
         const { error } = await supabase.from("subscriptions").upsert(
           {
             user_id: userId,
-            dodo_customer_id: customerId,
-            dodo_subscription_id: eventData.subscription_id || null,
-            plan_id: normalizedSubPlanId,
-            status: mappedStatus,
+            dodo_customer_id: incomingCustomerId || existingSub?.dodo_customer_id || null,
+            dodo_subscription_id: incomingSubId || existingSub?.dodo_subscription_id || null,
+            dodo_payment_id: existingSub?.dodo_payment_id || null,
+            last_payment_details: eventData,
+            plan_id: finalPlanId,
+            status: state.status,
+            cancel_at_period_end: state.cancelAtPeriodEnd,
+            payment_provider: "dodo",
+            daily_ai_applies_count: counters.daily_ai_applies_count,
+            daily_manual_applies_count: counters.daily_manual_applies_count,
+            daily_usage_date: todayDate,
             current_period_end:
               eventData.next_billing_date ||
+              existingSub?.current_period_end ||
               new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
             updated_at: new Date().toISOString(),
           },
           { onConflict: "user_id" }
         );
+
         if (error) throw error;
+
+        if (eventType === "subscription.plan_changed" && planTier) {
+          await sendPushToUser(supabase, {
+            userId,
+            notificationType: "application_update",
+            title: "Plan Updated",
+            body: `Your JobVanta subscription is now active on ${getPlanDisplayName(planTier)}. Your updated daily quotas are ready immediately.`,
+            deepLink: "/dashboard/billing",
+            dedupeKey: `billing_plan_changed:${effectiveWebhookId}`,
+            recordInAppWhenNoDevice: true,
+          }).catch(() => {});
+        }
         break;
       }
 
       case "subscription.on_hold":
       case "subscription.failed":
       case "payment.failed": {
-        if (!userId) break;
-        const mappedStatus = mapDodoSubscriptionStatus(eventData.status, eventType);
+        const state = resolveWebhookSubscriptionState(eventData, eventType);
         await supabase
           .from("subscriptions")
           .update({
-            status: mappedStatus,
+            status: state.status,
+            cancel_at_period_end: false,
             updated_at: new Date().toISOString(),
           })
           .eq("user_id", userId);
@@ -245,14 +360,43 @@ export async function POST(req: Request) {
       }
 
       case "subscription.canceled":
-      case "subscription.cancelled":
+      case "subscription.cancelled": {
+        const state = resolveWebhookSubscriptionState(eventData, eventType);
+        const patch: Record<string, any> = {
+          status: state.status,
+          cancel_at_period_end: state.cancelAtPeriodEnd,
+          updated_at: new Date().toISOString(),
+        };
+        if (eventData.next_billing_date) {
+          patch.current_period_end = eventData.next_billing_date;
+        }
+        await supabase.from("subscriptions").update(patch).eq("user_id", userId);
+
+        await sendPushToUser(supabase, {
+          userId,
+          notificationType: "application_update",
+          title: state.cancelAtPeriodEnd
+            ? "Cancellation Scheduled"
+            : "Subscription Canceled",
+          body: state.cancelAtPeriodEnd
+            ? "Your subscription will remain active until the end of your current billing period. You can resume anytime in Billing & Plans."
+            : "Your JobVanta paid subscription is no longer active. You can re-subscribe anytime from Billing & Plans.",
+          deepLink: "/dashboard/billing",
+          dedupeKey: `billing_canceled:${effectiveWebhookId}`,
+          recordInAppWhenNoDevice: true,
+        }).catch(() => {});
+        break;
+      }
+
       case "subscription.expired":
       case "refund.succeeded":
-      case "dispute.opened": {
-        if (!userId) break;
-        const mappedStatus = mapDodoSubscriptionStatus(eventData.status, eventType);
+      case "dispute.opened":
+      case "dispute.lost":
+      case "dispute.accepted": {
+        const state = resolveWebhookSubscriptionState(eventData, eventType);
         const patch: Record<string, any> = {
-          status: mappedStatus,
+          status: state.status,
+          cancel_at_period_end: false,
           updated_at: new Date().toISOString(),
         };
         if (eventData.next_billing_date) {
@@ -266,10 +410,12 @@ export async function POST(req: Request) {
           title:
             eventType === "refund.succeeded"
               ? "Subscription Refunded"
-              : "Subscription Canceled",
+              : eventType.startsWith("dispute.")
+                ? "Payment Dispute Received"
+                : "Subscription Ended",
           body: "Your JobVanta paid subscription is no longer active. You can re-subscribe anytime from Billing & Plans.",
           deepLink: "/dashboard/billing",
-          dedupeKey: `billing_canceled:${effectiveWebhookId}`,
+          dedupeKey: `billing_revoked:${effectiveWebhookId}`,
           recordInAppWhenNoDevice: true,
         }).catch(() => {});
         break;
